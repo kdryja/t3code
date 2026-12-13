@@ -309,8 +309,14 @@ describe("OidcAuth HTTP flow", () => {
         expect(authRedirect.searchParams.get("code_challenge_method")).toBe("S256");
         const state = authRedirect.searchParams.get("state")!;
         capturedNonce = authRedirect.searchParams.get("nonce")!;
-        const txCookie = extractCookieValue(startRes.headers.getSetCookie(), OIDC_TX_COOKIE_NAME);
+        const startCookies = startRes.headers.getSetCookie();
+        const txCookie = extractCookieValue(startCookies, OIDC_TX_COOKIE_NAME);
         expect(txCookie).toBeDefined();
+        expect(
+          startCookies.some(
+            (entry) => entry.startsWith(`${OIDC_TX_COOKIE_NAME}=`) && entry.includes("Max-Age=600"),
+          ),
+        ).toBe(true);
 
         const callbackRes = yield* Effect.promise(() =>
           web.handler(

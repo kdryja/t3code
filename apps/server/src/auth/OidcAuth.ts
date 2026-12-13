@@ -1,5 +1,6 @@
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Layer from "effect/Layer";
@@ -708,7 +709,7 @@ export function makeOidcRouteHandlers(options?: OidcRouteHandlersOptions) {
       path: "/auth/oauth",
       sameSite: "lax",
       secure,
-      maxAge: OIDC_TX_TTL_SECONDS,
+      maxAge: Duration.seconds(OIDC_TX_TTL_SECONDS),
     });
     if (cookieResult._tag === "Failure") {
       return errorRedirect("session_error", secure);
