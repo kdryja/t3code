@@ -1,0 +1,3 @@
+*
+!docker-dist/
+!docker-dist/t3-*-linux-*.tar.gz

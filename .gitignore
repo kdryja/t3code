@@ -12,6 +12,7 @@ packages/*/dist
 .env
 .env.local
 build/
+docker-dist/
 .logs/
 release/
 release-mock/
