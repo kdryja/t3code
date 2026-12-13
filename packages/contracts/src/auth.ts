@@ -18,7 +18,11 @@ export const ServerAuthPolicy = Schema.Literals([
 ]);
 export type ServerAuthPolicy = typeof ServerAuthPolicy.Type;
 
-export const ServerAuthBootstrapMethod = Schema.Literals(["desktop-bootstrap", "one-time-token"]);
+export const ServerAuthBootstrapMethod = Schema.Literals([
+  "desktop-bootstrap",
+  "one-time-token",
+  "oauth-oidc",
+]);
 export type ServerAuthBootstrapMethod = typeof ServerAuthBootstrapMethod.Type;
 
 export const ServerAuthSessionMethod = Schema.Literals([
@@ -183,6 +187,12 @@ export const AuthAccessTokenType = "urn:ietf:params:oauth:token-type:access_toke
 export const AuthEnvironmentBootstrapTokenType =
   "urn:t3:params:oauth:token-type:environment-bootstrap" as const;
 
+export const ServerAuthOAuthDescriptor = Schema.Struct({
+  displayName: TrimmedNonEmptyString,
+  startPath: TrimmedNonEmptyString,
+});
+export type ServerAuthOAuthDescriptor = typeof ServerAuthOAuthDescriptor.Type;
+
 export const ServerAuthDescriptor = Schema.Struct({
   policy: ServerAuthPolicy,
   bootstrapMethods: Schema.Array(ServerAuthBootstrapMethod),
@@ -190,6 +200,8 @@ export const ServerAuthDescriptor = Schema.Struct({
   sessionCookieName: TrimmedNonEmptyString,
   /** Older servers omit this and authorize self-updates with orchestration:operate. */
   serverUpdateScope: Schema.optionalKey(Schema.Literal(AuthEnvironmentMaintainScope)),
+  /** Present when self-hosted OAuth2/OIDC browser sign-in is enabled. */
+  oauth: Schema.optionalKey(ServerAuthOAuthDescriptor),
 });
 export type ServerAuthDescriptor = typeof ServerAuthDescriptor.Type;
 

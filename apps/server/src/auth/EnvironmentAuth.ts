@@ -527,6 +527,19 @@ export class EnvironmentAuth extends Context.Service<
       },
       ServerAuthInvalidCredentialError | ServerAuthInternalError
     >;
+    readonly issueOidcBrowserSession: (input: {
+      readonly subject: string;
+      readonly label: string;
+      readonly requestMetadata: AuthClientMetadata;
+      readonly previousSessionToken?: string;
+    }) => Effect.Effect<
+      {
+        readonly response: AuthBrowserSessionResult;
+        readonly sessionToken: string;
+        readonly cookieName: string;
+      },
+      ServerAuthInvalidCredentialError | ServerAuthInternalError
+    >;
     readonly exchangeBootstrapCredentialForAccessToken: (
       credential: string,
       requestedScopes: ReadonlyArray<AuthEnvironmentScope> | undefined,
@@ -1074,6 +1087,46 @@ export const make = Effect.gen(function* () {
       } satisfies AuthBrowserSessionResult,
       sessionToken: session.token,
     } satisfies BootstrapExchangeResult;
+  });
+
+  const issueOidcBrowserSession: EnvironmentAuth["Service"]["issueOidcBrowserSession"] = Effect.fn(
+    "EnvironmentAuth.issueOidcBrowserSession",
+  )(function* (input) {
+    const revocationsAtStart = yield* Ref.get(otherSessionRevocations);
+    const previousSession =
+      input.previousSessionToken === undefined
+        ? undefined
+        : yield* sessions.verify(input.previousSessionToken).pipe(
+            Effect.catchIf(SessionStore.isSessionCredentialInvalidError, () => Effect.void),
+            Effect.mapError((cause) => new ServerAuthSessionCredentialValidationError({ cause })),
+          );
+    const session = yield* issueUnlessOthersRevokedSince(
+      revocationsAtStart,
+      sessions
+        .issue({
+          method: "browser-session-cookie",
+          subject: input.subject,
+          scopes: AuthStandardClientScopes,
+          ...(previousSession?.method === "browser-session-cookie"
+            ? { replaceSessionId: previousSession.sessionId }
+            : {}),
+          client: {
+            ...input.requestMetadata,
+            label: input.label,
+          },
+        })
+        .pipe(Effect.mapError((cause) => new ServerAuthAuthenticatedSessionIssueError({ cause }))),
+    );
+    return {
+      response: {
+        authenticated: true,
+        ...authScopeResponse(session.scopes),
+        sessionMethod: session.method,
+        expiresAt: DateTime.toUtc(session.expiresAt),
+      } satisfies AuthBrowserSessionResult,
+      sessionToken: session.token,
+      cookieName: descriptor.sessionCookieName,
+    };
   });
 
   type ResolvedBootstrapGrant = Pick<
@@ -1812,6 +1865,7 @@ export const make = Effect.gen(function* () {
     }),
     getSessionState,
     createBrowserSession,
+    issueOidcBrowserSession,
     exchangeBootstrapCredentialForAccessToken,
     renewAccessToken,
     createPairingLink,

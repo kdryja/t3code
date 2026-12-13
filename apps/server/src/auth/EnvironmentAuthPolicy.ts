@@ -32,12 +32,22 @@ export const make = Effect.gen(function* () {
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const policy = resolveServerAuthPolicy(config);
 
-  const bootstrapMethods: ServerAuthDescriptor["bootstrapMethods"] =
+  const baseBootstrapMethods: Array<ServerAuthDescriptor["bootstrapMethods"][number]> =
     policy === "desktop-managed-local"
       ? ["desktop-bootstrap"]
       : config.mode === "desktop" && policy === "remote-reachable"
         ? ["desktop-bootstrap", "one-time-token"]
         : ["one-time-token"];
+
+  const bootstrapMethods: ServerAuthDescriptor["bootstrapMethods"] =
+    config.oauth === undefined
+      ? baseBootstrapMethods
+      : [
+          "oauth-oidc",
+          ...baseBootstrapMethods.filter(
+            (method) => !(config.oauth?.disablePairingToken && method === "one-time-token"),
+          ),
+        ];
 
   const descriptor: ServerAuthDescriptor = {
     policy,
@@ -52,6 +62,14 @@ export const make = Effect.gen(function* () {
       environmentId: yield* serverEnvironment.getEnvironmentId,
       development: config.devUrl !== undefined,
     }),
+    ...(config.oauth === undefined
+      ? {}
+      : {
+          oauth: {
+            displayName: config.oauth.displayName,
+            startPath: "/auth/oauth/start",
+          },
+        }),
   };
 
   return EnvironmentAuthPolicy.of({

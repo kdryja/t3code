@@ -42,10 +42,14 @@ export function PairingRouteSurface({
   const gt = useGT();
   const messages = useMessages();
   const [autoPairToken] = useState(peekPairingTokenFromUrl);
+  const [oauthUrlError] = useState(() => peekOauthErrorFromUrl());
   const [credential, setCredential] = useState(autoPairToken ?? "");
-  const [errorMessage, setErrorMessage] = useState(initialErrorMessage ?? "");
+  const [errorMessage, setErrorMessage] = useState(
+    () => initialErrorMessage ?? (oauthUrlError ? describeOauthError(oauthUrlError, messages) : ""),
+  );
   const [isSubmitting, setIsSubmitting] = useState(false);
   const autoSubmitAttemptedRef = useRef(false);
+  const oauthErrorStrippedRef = useRef(false);
 
   const submitCredential = async (nextCredential: string) => {
     setIsSubmitting(true);
@@ -88,55 +92,106 @@ export function PairingRouteSurface({
     autoSubmit(autoPairToken);
   }, [autoPairToken]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cleans oauth_error query parameter once read
+  useEffect(() => {
+    if (!oauthUrlError || oauthErrorStrippedRef.current) {
+      return;
+    }
+    oauthErrorStrippedRef.current = true;
+    stripOauthErrorFromUrl();
+  }, [oauthUrlError]);
+
+  const hasOauth = auth.bootstrapMethods.includes("oauth-oidc") && auth.oauth !== undefined;
+  const hasPairingForm =
+    !hasOauth ||
+    auth.bootstrapMethods.includes("one-time-token") ||
+    auth.bootstrapMethods.includes("desktop-bootstrap");
+
+  const startOauthLogin = () => {
+    if (!auth.oauth) return;
+    const currentPath = `${window.location.pathname}${window.location.search}`;
+    const returnTo =
+      currentPath.startsWith("/") && !currentPath.startsWith("//") ? currentPath : "/";
+    const url = new URL(auth.oauth.startPath, window.location.origin);
+    url.searchParams.set("returnTo", returnTo);
+    window.location.assign(url.toString());
+  };
+
   return (
     <StandalonePage>
       <StandalonePageHeader
-        title={gt`Pair with this environment`}
-        description={describeAuthGate(auth.bootstrapMethods, messages)}
+        title={hasOauth ? gt`Sign in to this environment` : gt`Pair with this environment`}
+        description={describeAuthGate(auth.bootstrapMethods, messages, auth.oauth?.displayName)}
       />
 
-      <form className="mt-6 space-y-4" onSubmit={(event) => void handleSubmit(event)}>
-        <div className="space-y-2">
-          <label className="text-sm font-medium" htmlFor="pairing-token">
-            <T>Pairing token</T>
-          </label>
-          <Input
-            id="pairing-token"
-            autoCapitalize="none"
-            autoComplete="off"
-            autoCorrect="off"
-            disabled={isSubmitting}
-            nativeInput
-            onChange={(event) => setCredential(event.currentTarget.value)}
-            placeholder={gt`Paste a one-time token or pairing secret`}
-            spellCheck={false}
-            value={credential}
-          />
-        </div>
-
-        {errorMessage ? (
-          <Alert variant="error">
-            <AlertDescription>{errorMessage}</AlertDescription>
-          </Alert>
-        ) : null}
-
-        <div className="flex flex-wrap gap-2">
-          <Button disabled={isSubmitting} size="sm" type="submit">
-            {isSubmitting ? gt`Pairing...` : gt`Continue`}
-          </Button>
+      {hasOauth && auth.oauth ? (
+        <div className="mt-6 space-y-3">
           <Button
+            className="w-full"
             disabled={isSubmitting}
-            onClick={() => window.location.reload()}
+            onClick={startOauthLogin}
             size="sm"
-            variant="outline"
+            type="button"
           >
-            <T>Reload app</T>
+            {gt`Sign in with ${{ provider: auth.oauth.displayName }}`}
           </Button>
+          {!hasPairingForm && errorMessage ? (
+            <Alert variant="error">
+              <AlertDescription>{errorMessage}</AlertDescription>
+            </Alert>
+          ) : null}
         </div>
-      </form>
+      ) : null}
+
+      {hasPairingForm ? (
+        <form className="mt-6 space-y-4" onSubmit={(event) => void handleSubmit(event)}>
+          <div className="space-y-2">
+            <label className="text-sm font-medium" htmlFor="pairing-token">
+              <T>Pairing token</T>
+            </label>
+            <Input
+              id="pairing-token"
+              autoCapitalize="none"
+              autoComplete="off"
+              autoCorrect="off"
+              disabled={isSubmitting}
+              nativeInput
+              onChange={(event) => setCredential(event.currentTarget.value)}
+              placeholder={gt`Paste a one-time token or pairing secret`}
+              spellCheck={false}
+              value={credential}
+            />
+          </div>
+
+          {errorMessage ? (
+            <Alert variant="error">
+              <AlertDescription>{errorMessage}</AlertDescription>
+            </Alert>
+          ) : null}
+
+          <div className="flex flex-wrap gap-2">
+            <Button
+              disabled={isSubmitting}
+              size="sm"
+              type="submit"
+              variant={hasOauth ? "outline" : "default"}
+            >
+              {isSubmitting ? gt`Pairing...` : gt`Continue`}
+            </Button>
+            <Button
+              disabled={isSubmitting}
+              onClick={() => window.location.reload()}
+              size="sm"
+              variant="outline"
+            >
+              <T>Reload app</T>
+            </Button>
+          </div>
+        </form>
+      ) : null}
 
       <div className="mt-6 rounded-lg border border-border/70 bg-background/55 px-3 py-3 text-xs leading-relaxed text-muted-foreground">
-        {describeSupportedMethods(auth.bootstrapMethods, messages)}
+        {describeSupportedMethods(auth.bootstrapMethods, messages, auth.oauth?.displayName)}
       </div>
     </StandalonePage>
   );
@@ -304,10 +359,61 @@ function errorMessageFromUnknown(error: unknown): string {
   return m(msg("Authentication failed."));
 }
 
+function peekOauthErrorFromUrl(): string | null {
+  if (typeof window === "undefined") return null;
+  const value = new URLSearchParams(window.location.search).get("oauth_error")?.trim();
+  return value && value.length > 0 ? value : null;
+}
+
+function stripOauthErrorFromUrl(): void {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("oauth_error")) return;
+  url.searchParams.delete("oauth_error");
+  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
+function describeOauthError(code: string, resolve: MessageResolver): string {
+  switch (code) {
+    case "access_denied":
+      return resolve(
+        msg(
+          "Sign-in succeeded at your identity provider, but your account is not on this server's allowlist.",
+        ),
+      );
+    case "invalid_state":
+      return resolve(
+        msg("The sign-in session expired or did not match. Please try signing in again."),
+      );
+    case "token_exchange_failed":
+      return resolve(msg("Could not exchange the authorization code with the identity provider."));
+    case "invalid_id_token":
+      return resolve(msg("Could not verify the identity token returned by the provider."));
+    case "session_error":
+      return resolve(msg("Could not start a local T3 Code session after sign-in."));
+    default:
+      return resolve(msg("Single sign-on failed. Please try again."));
+  }
+}
+
 function describeAuthGate(
   bootstrapMethods: ReadonlyArray<string>,
   resolve: MessageResolver,
+  oauthDisplayName?: string,
 ): string {
+  if (bootstrapMethods.includes("oauth-oidc")) {
+    if (bootstrapMethods.includes("one-time-token")) {
+      return resolve(
+        msg("Sign in with your identity provider or enter a pairing token to connect."),
+      );
+    }
+    return oauthDisplayName
+      ? resolve(
+          msg("Sign in with your configured identity provider to connect to this environment."),
+        )
+      : resolve(msg("Sign in with your identity provider to connect to this environment."));
+  }
+
   if (bootstrapMethods.includes("desktop-bootstrap")) {
     return resolve(
       msg("This environment expects a trusted pairing credential before the app can connect."),
@@ -320,7 +426,27 @@ function describeAuthGate(
 function describeSupportedMethods(
   bootstrapMethods: ReadonlyArray<string>,
   resolve: MessageResolver,
+  oauthDisplayName?: string,
 ): string {
+  if (bootstrapMethods.includes("oauth-oidc")) {
+    if (bootstrapMethods.includes("one-time-token")) {
+      return oauthDisplayName
+        ? resolve(
+            msg(
+              "Single sign-on and one-time pairing tokens are both accepted for this environment.",
+            ),
+          )
+        : resolve(
+            msg(
+              "Single sign-on and one-time pairing tokens are both accepted for this environment.",
+            ),
+          );
+    }
+    return resolve(
+      msg("This environment requires single sign-on via its configured OAuth/OIDC provider."),
+    );
+  }
+
   if (
     bootstrapMethods.includes("desktop-bootstrap") &&
     bootstrapMethods.includes("one-time-token")
