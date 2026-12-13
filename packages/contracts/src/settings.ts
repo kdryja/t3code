@@ -80,6 +80,11 @@ import {
   McpServerProjectOverrides,
   McpServers,
 } from "./agentTools.ts";
+import {
+  CommonInstructionSnippet,
+  CommonInstructionSnippets,
+  CommonInstructionsProjectOverride,
+} from "./commonInstructions.ts";
 
 export const TimestampFormat = Schema.Literals(["locale", "12-hour", "24-hour"]);
 export type TimestampFormat = typeof TimestampFormat.Type;
@@ -1278,6 +1283,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "speechProjectCustomWords",
   "mcpServers",
   "disabledSkills",
+  "commonInstructions",
 ] as const;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 
@@ -1322,6 +1328,7 @@ export const ProjectSettingsOverrides = Schema.Struct({
   // Sparse: merged per name over the environment's value, not a replacement.
   mcpServers: ForwardCompatibleOptional(McpServerProjectOverrides),
   disabledSkills: ForwardCompatibleOptional(DisabledSkillsProjectOverride),
+  commonInstructions: ForwardCompatibleOptional(CommonInstructionsProjectOverride),
 } satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
@@ -1731,6 +1738,10 @@ export const ServerSettings = Schema.Struct({
   mcpServers: McpServers.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   /** Skill names hidden from every agent on this environment. */
   disabledSkills: DisabledSkills.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /** Named, toggleable prompt instructions injected across providers. */
+  commonInstructions: CommonInstructionSnippets.pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -2398,6 +2409,7 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Struct({ projectId: ProjectId, name: McpServerName }),
   ),
   disabledSkills: Schema.optionalKey(DisabledSkills),
+  commonInstructions: Schema.optionalKey(Schema.Array(CommonInstructionSnippet)),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

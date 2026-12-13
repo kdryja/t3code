@@ -3,6 +3,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
+  isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   ModelSelection,
   type OrchestrationV2AppThread,
@@ -37,6 +38,7 @@ import * as FiberSet from "effect/FiberSet";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -65,6 +67,7 @@ import {
   type McpProviderSessionTools,
 } from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveCommonInstructions } from "../instructions/resolveCommonInstructions.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import {
@@ -518,6 +521,8 @@ export const layerWithOptions = (
       /** Unreadable settings must preserve explicit browser-access opt-outs. */
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
+      const pathService = yield* Effect.serviceOption(Path.Path);
+      const homeDirectory = yield* Effect.serviceOption(HostProcess.HomeDirectory);
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
       const withEnvironmentReferences = Effect.fn(
         "ProviderSessionManagerV2.withEnvironmentReferences",
@@ -585,6 +590,33 @@ export const layerWithOptions = (
             Effect.map((settings) => settings.agentFeedback.mode),
             Effect.orElseSucceed(() => "off" as const),
           );
+      const threadCommonInstructions = Effect.fn(
+        "ProviderSessionManagerV2.threadCommonInstructions",
+      )(function* (input: {
+        readonly threadId: ThreadId;
+        readonly driver: ProviderDriverKind;
+        readonly instanceId: ProviderInstanceId;
+        readonly cwd: string | null;
+      }) {
+        if (Option.isNone(serverSettings)) return undefined;
+        const settings = yield* serverSettings.value.getSettings.pipe(
+          Effect.orElseSucceed(() => undefined),
+        );
+        if (settings === undefined) return undefined;
+        const thread = yield* projectionStore
+          .getThread(input.threadId)
+          .pipe(Effect.orElseSucceed(() => undefined));
+        return yield* resolveCommonInstructions({
+          settings,
+          projectId: thread?.projectId ?? null,
+          cwd: input.cwd,
+          provider: { driver: input.driver, instanceId: input.instanceId },
+          isSubagent: thread !== undefined && isDelegatedAppThread(thread),
+          fileSystem,
+          path: Option.getOrUndefined(pathService),
+          homeDirectory: Option.getOrUndefined(homeDirectory),
+        });
+      });
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
         function* (threadId: ThreadId) {
           if (Option.isNone(serverSettings))
@@ -2966,8 +2998,24 @@ export const layerWithOptions = (
           startTurn: (input) =>
             busyTurn(input, () =>
               prepareRtfText(input.message.attachments).pipe(
-                Effect.andThen(agentFeedbackMode),
-                Effect.flatMap((agentFeedback) => runtime.startTurn({ ...input, agentFeedback })),
+                Effect.andThen(
+                  Effect.all({
+                    agentFeedback: agentFeedbackMode,
+                    commonInstructions: threadCommonInstructions({
+                      threadId: input.threadId,
+                      driver: runtime.driver,
+                      instanceId: runtime.instanceId,
+                      cwd: input.runtimePolicy.cwd,
+                    }),
+                  }),
+                ),
+                Effect.flatMap(({ agentFeedback, commonInstructions }) =>
+                  runtime.startTurn({
+                    ...input,
+                    agentFeedback,
+                    ...(commonInstructions === undefined ? {} : { commonInstructions }),
+                  }),
+                ),
                 turnMetrics("send", input.modelSelection.model),
               ),
             ),

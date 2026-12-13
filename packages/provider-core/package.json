@@ -31,6 +31,10 @@
       "types": "./src/server/collectStreamText.ts",
       "import": "./src/server/collectStreamText.ts"
     },
+    "./server/commonInstructions": {
+      "types": "./src/server/commonInstructions.ts",
+      "import": "./src/server/commonInstructions.ts"
+    },
     "./server/driver": {
       "types": "./src/server/driver.ts",
       "import": "./src/server/driver.ts"

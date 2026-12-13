@@ -1,5 +1,6 @@
 import type { AgentFeedbackMode } from "@t3tools/contracts";
 import type { V2TurnStartParams__AdditionalContextEntry } from "effect-codex-app-server/schema";
+import { chunkInstructionsByUtf8Bytes } from "@t3tools/provider-core/server/commonInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 
 import {
@@ -10,6 +11,22 @@ import {
 
 /** Codex silently truncates additionalContext values over 1,000 tokens, counted as UTF-8 bytes / 4. */
 export const CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES = 4_000;
+const CODEX_USER_INSTRUCTIONS_CHUNK_BYTES = 3_600;
+
+/** Splits user-configured common instructions into Codex-safe additionalContext entries. */
+export function buildCodexUserInstructionsContext(
+  commonInstructions: string | undefined,
+): Record<string, V2TurnStartParams__AdditionalContextEntry> {
+  if (commonInstructions === undefined || commonInstructions.trim().length === 0) return {};
+  return Object.fromEntries(
+    chunkInstructionsByUtf8Bytes(commonInstructions, CODEX_USER_INSTRUCTIONS_CHUNK_BYTES).map(
+      (chunk, index) => [
+        `t3_user_instructions_${String(index + 1).padStart(2, "0")}`,
+        { kind: "application" as const, value: chunk },
+      ],
+    ),
+  );
+}
 
 export interface T3CodeToolAvailability {
   readonly browser: boolean;
