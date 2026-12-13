@@ -18,11 +18,7 @@ export const ServerAuthPolicy = Schema.Literals([
 ]);
 export type ServerAuthPolicy = typeof ServerAuthPolicy.Type;
 
-export const ServerAuthBootstrapMethod = Schema.Literals([
-  "desktop-bootstrap",
-  "one-time-token",
-  "oauth-oidc",
-]);
+export const ServerAuthBootstrapMethod = Schema.Literals(["desktop-bootstrap", "one-time-token"]);
 export type ServerAuthBootstrapMethod = typeof ServerAuthBootstrapMethod.Type;
 
 export const ServerAuthSessionMethod = Schema.Literals([
@@ -190,6 +186,7 @@ export const AuthEnvironmentBootstrapTokenType =
 export const ServerAuthOAuthDescriptor = Schema.Struct({
   displayName: TrimmedNonEmptyString,
   startPath: TrimmedNonEmptyString,
+  disablePairingToken: Schema.optionalKey(Schema.Boolean),
 });
 export type ServerAuthOAuthDescriptor = typeof ServerAuthOAuthDescriptor.Type;
 

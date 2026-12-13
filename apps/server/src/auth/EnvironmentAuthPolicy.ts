@@ -32,22 +32,14 @@ export const make = Effect.gen(function* () {
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const policy = resolveServerAuthPolicy(config);
 
-  const baseBootstrapMethods: Array<ServerAuthDescriptor["bootstrapMethods"][number]> =
+  // Keep bootstrapMethods strictly within upstream literals so stock mobile/desktop clients
+  // continue decoding /api/auth/session cleanly when OAuth/OIDC is enabled.
+  const bootstrapMethods: ServerAuthDescriptor["bootstrapMethods"] =
     policy === "desktop-managed-local"
       ? ["desktop-bootstrap"]
       : config.mode === "desktop" && policy === "remote-reachable"
         ? ["desktop-bootstrap", "one-time-token"]
         : ["one-time-token"];
-
-  const bootstrapMethods: ServerAuthDescriptor["bootstrapMethods"] =
-    config.oauth === undefined
-      ? baseBootstrapMethods
-      : [
-          "oauth-oidc",
-          ...baseBootstrapMethods.filter(
-            (method) => !(config.oauth?.disablePairingToken && method === "one-time-token"),
-          ),
-        ];
 
   const descriptor: ServerAuthDescriptor = {
     policy,
@@ -68,6 +60,7 @@ export const make = Effect.gen(function* () {
           oauth: {
             displayName: config.oauth.displayName,
             startPath: "/auth/oauth/start",
+            ...(config.oauth.disablePairingToken ? { disablePairingToken: true } : {}),
           },
         }),
   };

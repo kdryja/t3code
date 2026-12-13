@@ -101,11 +101,8 @@ export function PairingRouteSurface({
     stripOauthErrorFromUrl();
   }, [oauthUrlError]);
 
-  const hasOauth = auth.bootstrapMethods.includes("oauth-oidc") && auth.oauth !== undefined;
-  const hasPairingForm =
-    !hasOauth ||
-    auth.bootstrapMethods.includes("one-time-token") ||
-    auth.bootstrapMethods.includes("desktop-bootstrap");
+  const hasOauth = auth.oauth !== undefined;
+  const hasPairingForm = !hasOauth || auth.oauth?.disablePairingToken !== true;
 
   const startOauthLogin = () => {
     if (!auth.oauth) return;
@@ -121,7 +118,7 @@ export function PairingRouteSurface({
     <StandalonePage>
       <StandalonePageHeader
         title={hasOauth ? gt`Sign in to this environment` : gt`Pair with this environment`}
-        description={describeAuthGate(auth.bootstrapMethods, messages, auth.oauth?.displayName)}
+        description={describeAuthGate(auth, messages)}
       />
 
       {hasOauth && auth.oauth ? (
@@ -191,7 +188,7 @@ export function PairingRouteSurface({
       ) : null}
 
       <div className="mt-6 rounded-lg border border-border/70 bg-background/55 px-3 py-3 text-xs leading-relaxed text-muted-foreground">
-        {describeSupportedMethods(auth.bootstrapMethods, messages, auth.oauth?.displayName)}
+        {describeSupportedMethods(auth, messages)}
       </div>
     </StandalonePage>
   );
@@ -396,25 +393,19 @@ function describeOauthError(code: string, resolve: MessageResolver): string {
   }
 }
 
-function describeAuthGate(
-  bootstrapMethods: ReadonlyArray<string>,
-  resolve: MessageResolver,
-  oauthDisplayName?: string,
-): string {
-  if (bootstrapMethods.includes("oauth-oidc")) {
-    if (bootstrapMethods.includes("one-time-token")) {
+function describeAuthGate(auth: AuthSessionState["auth"], resolve: MessageResolver): string {
+  if (auth.oauth !== undefined) {
+    if (auth.oauth.disablePairingToken !== true) {
       return resolve(
         msg("Sign in with your identity provider or enter a pairing token to connect."),
       );
     }
-    return oauthDisplayName
-      ? resolve(
-          msg("Sign in with your configured identity provider to connect to this environment."),
-        )
-      : resolve(msg("Sign in with your identity provider to connect to this environment."));
+    return resolve(
+      msg("Sign in with your configured identity provider to connect to this environment."),
+    );
   }
 
-  if (bootstrapMethods.includes("desktop-bootstrap")) {
+  if (auth.bootstrapMethods.includes("desktop-bootstrap")) {
     return resolve(
       msg("This environment expects a trusted pairing credential before the app can connect."),
     );
@@ -424,29 +415,21 @@ function describeAuthGate(
 }
 
 function describeSupportedMethods(
-  bootstrapMethods: ReadonlyArray<string>,
+  auth: AuthSessionState["auth"],
   resolve: MessageResolver,
-  oauthDisplayName?: string,
 ): string {
-  if (bootstrapMethods.includes("oauth-oidc")) {
-    if (bootstrapMethods.includes("one-time-token")) {
-      return oauthDisplayName
-        ? resolve(
-            msg(
-              "Single sign-on and one-time pairing tokens are both accepted for this environment.",
-            ),
-          )
-        : resolve(
-            msg(
-              "Single sign-on and one-time pairing tokens are both accepted for this environment.",
-            ),
-          );
+  if (auth.oauth !== undefined) {
+    if (auth.oauth.disablePairingToken !== true) {
+      return resolve(
+        msg("Single sign-on and one-time pairing tokens are both accepted for this environment."),
+      );
     }
     return resolve(
       msg("This environment requires single sign-on via its configured OAuth/OIDC provider."),
     );
   }
 
+  const bootstrapMethods = auth.bootstrapMethods;
   if (
     bootstrapMethods.includes("desktop-bootstrap") &&
     bootstrapMethods.includes("one-time-token")
