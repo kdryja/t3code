@@ -2,6 +2,7 @@ import {
   type AgentToolsList,
   type AgentToolsMcpServer,
   type AgentToolsSkill,
+  matchesCommonInstructionTarget,
   mcpServerTransportSummary,
   type ProjectId,
   type ProviderInstanceId,
@@ -114,6 +115,32 @@ export function listAgentTools(input: {
       if (!entry.providers.includes(provider.instanceId)) entry.providers.push(provider.instanceId);
       skills.set(key, entry);
     }
+  }
+  for (const [name, config] of Object.entries(project.centralSkills)) {
+    if (!config.enabled) continue;
+    const matchingProviders = input.providers.filter((provider) =>
+      matchesCommonInstructionTarget(config, {
+        driver: provider.driver,
+        instanceId: provider.instanceId,
+      }),
+    );
+    if (input.providers.length > 0 && matchingProviders.length === 0) continue;
+    const key = name.toLowerCase();
+    const description = config.description.trim();
+    const entry = skills.get(key) ?? {
+      name,
+      ...(description.length > 0 ? { description } : {}),
+      providers: [],
+    };
+    if (entry.description === undefined && description.length > 0) {
+      entry.description = description;
+    }
+    for (const provider of matchingProviders) {
+      if (!entry.providers.includes(provider.instanceId)) {
+        entry.providers.push(provider.instanceId);
+      }
+    }
+    skills.set(key, entry);
   }
   return {
     mcpServers,

@@ -66,8 +66,15 @@ import {
   EMPTY_MCP_PROVIDER_SESSION_TOOLS,
   type McpProviderSessionTools,
 } from "@t3tools/provider-core/server/mcpSession";
+import {
+  extractInvokedCentralSkills,
+  formatInvokedCentralSkills,
+  mergeCommonInstructionsWithCentralSkills,
+} from "@t3tools/provider-core/server/centralSkills";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { ServerConfig } from "../config.ts";
 import { resolveCommonInstructions } from "../instructions/resolveCommonInstructions.ts";
+import { resolveCentralSkills } from "../skills/CentralSkillMaterializer.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import {
@@ -523,6 +530,7 @@ export const layerWithOptions = (
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
       const pathService = yield* Effect.serviceOption(Path.Path);
       const homeDirectory = yield* Effect.serviceOption(HostProcess.HomeDirectory);
+      const serverConfig = yield* Effect.serviceOption(ServerConfig);
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
       const withEnvironmentReferences = Effect.fn(
         "ProviderSessionManagerV2.withEnvironmentReferences",
@@ -590,33 +598,75 @@ export const layerWithOptions = (
             Effect.map((settings) => settings.agentFeedback.mode),
             Effect.orElseSucceed(() => "off" as const),
           );
-      const threadCommonInstructions = Effect.fn(
-        "ProviderSessionManagerV2.threadCommonInstructions",
-      )(function* (input: {
-        readonly threadId: ThreadId;
-        readonly driver: ProviderDriverKind;
-        readonly instanceId: ProviderInstanceId;
-        readonly cwd: string | null;
-      }) {
-        if (Option.isNone(serverSettings)) return undefined;
-        const settings = yield* serverSettings.value.getSettings.pipe(
-          Effect.orElseSucceed(() => undefined),
-        );
-        if (settings === undefined) return undefined;
-        const thread = yield* projectionStore
-          .getThread(input.threadId)
-          .pipe(Effect.orElseSucceed(() => undefined));
-        return yield* resolveCommonInstructions({
-          settings,
-          projectId: thread?.projectId ?? null,
-          cwd: input.cwd,
-          provider: { driver: input.driver, instanceId: input.instanceId },
-          isSubagent: thread !== undefined && isDelegatedAppThread(thread),
-          fileSystem,
-          path: Option.getOrUndefined(pathService),
-          homeDirectory: Option.getOrUndefined(homeDirectory),
-        });
-      });
+      const threadTurnGuidance = Effect.fn("ProviderSessionManagerV2.threadTurnGuidance")(
+        function* (input: {
+          readonly threadId: ThreadId;
+          readonly driver: ProviderDriverKind;
+          readonly instanceId: ProviderInstanceId;
+          readonly cwd: string | null;
+          readonly promptText: string;
+        }) {
+          if (Option.isNone(serverSettings)) {
+            return { commonInstructions: undefined, centralSkillPluginDir: undefined };
+          }
+          const settings = yield* serverSettings.value.getSettings.pipe(
+            Effect.orElseSucceed(() => undefined),
+          );
+          if (settings === undefined) {
+            return { commonInstructions: undefined, centralSkillPluginDir: undefined };
+          }
+          const thread = yield* projectionStore
+            .getThread(input.threadId)
+            .pipe(Effect.orElseSucceed(() => undefined));
+          const provider = { driver: input.driver, instanceId: input.instanceId };
+          const [commonInstructions, centralSkills] = yield* Effect.all([
+            resolveCommonInstructions({
+              settings,
+              projectId: thread?.projectId ?? null,
+              cwd: input.cwd,
+              provider,
+              isSubagent: thread !== undefined && isDelegatedAppThread(thread),
+              fileSystem,
+              path: Option.getOrUndefined(pathService),
+              homeDirectory: Option.getOrUndefined(homeDirectory),
+            }),
+            resolveCentralSkills({
+              settings,
+              projectId: thread?.projectId ?? null,
+              threadOverrides: thread?.toolOverrides,
+              cwd: input.cwd,
+              provider,
+              stateDir: Option.getOrUndefined(serverConfig)?.stateDir,
+              fileSystem,
+              path: Option.getOrUndefined(pathService),
+              homeDirectory: Option.getOrUndefined(homeDirectory),
+              materializeClaudePlugin: input.driver === "claudeAgent",
+            }),
+          ]);
+
+          if (centralSkills === undefined) {
+            return { commonInstructions, centralSkillPluginDir: undefined };
+          }
+
+          if (input.driver === "claudeAgent" && centralSkills.claudePluginDir !== undefined) {
+            return {
+              commonInstructions,
+              centralSkillPluginDir: centralSkills.claudePluginDir,
+            };
+          }
+
+          const invoked = extractInvokedCentralSkills(input.promptText, centralSkills.skills);
+          const mergedCommonInstructions = mergeCommonInstructionsWithCentralSkills({
+            commonInstructions,
+            catalogText: centralSkills.catalogText,
+            invokedText: formatInvokedCentralSkills(invoked),
+          });
+          return {
+            commonInstructions: mergedCommonInstructions,
+            centralSkillPluginDir: undefined,
+          };
+        },
+      );
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
         function* (threadId: ThreadId) {
           if (Option.isNone(serverSettings))
@@ -3001,19 +3051,25 @@ export const layerWithOptions = (
                 Effect.andThen(
                   Effect.all({
                     agentFeedback: agentFeedbackMode,
-                    commonInstructions: threadCommonInstructions({
+                    guidance: threadTurnGuidance({
                       threadId: input.threadId,
                       driver: runtime.driver,
                       instanceId: runtime.instanceId,
                       cwd: input.runtimePolicy.cwd,
+                      promptText: input.message.text,
                     }),
                   }),
                 ),
-                Effect.flatMap(({ agentFeedback, commonInstructions }) =>
+                Effect.flatMap(({ agentFeedback, guidance }) =>
                   runtime.startTurn({
                     ...input,
                     agentFeedback,
-                    ...(commonInstructions === undefined ? {} : { commonInstructions }),
+                    ...(guidance.commonInstructions === undefined
+                      ? {}
+                      : { commonInstructions: guidance.commonInstructions }),
+                    ...(guidance.centralSkillPluginDir === undefined
+                      ? {}
+                      : { centralSkillPluginDir: guidance.centralSkillPluginDir }),
                   }),
                 ),
                 turnMetrics("send", input.modelSelection.model),

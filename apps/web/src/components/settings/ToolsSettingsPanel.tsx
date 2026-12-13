@@ -49,6 +49,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
+import { CentralSkillsSection } from "./CentralSkillsSection";
 import { CommonInstructionsSection } from "./CommonInstructionsSection";
 import { useMcpServerDialog } from "./McpServerDialog";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
@@ -298,6 +299,7 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
           onImport={servers.importServer}
         />
       ) : null}
+      <CentralSkillsSection environmentId={environmentId} settings={settings} />
       <CommonInstructionsSection environmentId={environmentId} settings={settings} />
       {servers.dialog}
     </SettingsPageContainer>

@@ -48,13 +48,16 @@ import type {
   RuntimeRequestId,
   ScopedThreadRef,
   ServerProvider,
+  ServerProviderSkill,
   ThreadId,
 } from "@t3tools/contracts";
 import {
+  centralSkillsAsProviderSkills,
   EnvironmentRequestInvalidError,
   AuthOrchestrationOperateScope,
   AuthProvidersManageScope,
   clampManagedRuntimeMode,
+  mergeProjectCentralSkills,
   ProviderDriverKind,
   ProviderInstanceId,
   PROVIDER_DISPLAY_NAMES,
@@ -620,6 +623,17 @@ const LazyComposerAddProviderDialog = lazy(() =>
 
 const NO_PROVIDER_SKILLS: ServerProvider["skills"] = [];
 const NO_PROVIDER_SLASH_COMMANDS: ServerProvider["slashCommands"] = [];
+
+function mergeCentralProviderSkills(
+  nativeSkills: ReadonlyArray<ServerProviderSkill>,
+  centralSkills: ReadonlyArray<ServerProviderSkill>,
+): ReadonlyArray<ServerProviderSkill> {
+  if (centralSkills.length === 0) return nativeSkills;
+  if (nativeSkills.length === 0) return centralSkills;
+  const seen = new Set(nativeSkills.map((skill) => skill.name.toLowerCase()));
+  const extra = centralSkills.filter((skill) => !seen.has(skill.name.toLowerCase()));
+  return extra.length === 0 ? nativeSkills : [...nativeSkills, ...extra];
+}
 
 // Component-local cursor clamp cache: avoids re-tokenizing unchanged prompts on caret moves
 // and reuses already-bounded selections emitted by the Tiptap editor on edits.
@@ -1245,9 +1259,30 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         (multipleModelSelections === null ? providerSendBlockReason : null)));
   const isSendDisabled = sendDisabledReason !== null;
   const selectedProviderStatus = selectedProviderEntry?.snapshot ?? null;
-  const selectedProviderSkills = selectedProviderStatus
+  const nativeProviderSkills = selectedProviderStatus
     ? resolveProviderSkillsForCwd(selectedProviderStatus, gitCwd)
     : NO_PROVIDER_SKILLS;
+  const effectiveCentralSkills =
+    activeProjectId === null
+      ? settings.centralSkills
+      : mergeProjectCentralSkills(
+          settings.centralSkills,
+          settings.projectSettingsOverrides[activeProjectId]?.centralSkills,
+        );
+  const centralProviderSkills = selectedProviderStatus
+    ? centralSkillsAsProviderSkills({
+        centralSkills: effectiveCentralSkills,
+        disabledSkills: settings.disabledSkills,
+        provider: {
+          driver: selectedProviderStatus.driver,
+          instanceId: selectedProviderStatus.instanceId,
+        },
+      })
+    : NO_PROVIDER_SKILLS;
+  const selectedProviderSkills = mergeCentralProviderSkills(
+    nativeProviderSkills,
+    centralProviderSkills,
+  );
   const selectedProviderSlashCommands = selectedProviderStatus
     ? resolveProviderSlashCommandsForCwd(selectedProviderStatus, gitCwd)
     : NO_PROVIDER_SLASH_COMMANDS;

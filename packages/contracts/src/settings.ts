@@ -85,6 +85,12 @@ import {
   CommonInstructionSnippets,
   CommonInstructionsProjectOverride,
 } from "./commonInstructions.ts";
+import {
+  CentralSkillConfig,
+  CentralSkillName,
+  CentralSkillProjectOverrides,
+  CentralSkills,
+} from "./centralSkills.ts";
 
 export const TimestampFormat = Schema.Literals(["locale", "12-hour", "24-hour"]);
 export type TimestampFormat = typeof TimestampFormat.Type;
@@ -1284,6 +1290,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "mcpServers",
   "disabledSkills",
   "commonInstructions",
+  "centralSkills",
 ] as const;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 
@@ -1329,6 +1336,7 @@ export const ProjectSettingsOverrides = Schema.Struct({
   mcpServers: ForwardCompatibleOptional(McpServerProjectOverrides),
   disabledSkills: ForwardCompatibleOptional(DisabledSkillsProjectOverride),
   commonInstructions: ForwardCompatibleOptional(CommonInstructionsProjectOverride),
+  centralSkills: ForwardCompatibleOptional(CentralSkillProjectOverrides),
 } satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
@@ -1742,6 +1750,8 @@ export const ServerSettings = Schema.Struct({
   commonInstructions: CommonInstructionSnippets.pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  /** Centrally managed skills inherited across providers, keyed by skill name. */
+  centralSkills: CentralSkills.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -2410,6 +2420,10 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
   disabledSkills: Schema.optionalKey(DisabledSkills),
   commonInstructions: Schema.optionalKey(Schema.Array(CommonInstructionSnippet)),
+  /** Each entry replaces one central skill; `null` removes it. */
+  centralSkills: Schema.optionalKey(
+    Schema.Record(CentralSkillName, Schema.NullOr(CentralSkillConfig)),
+  ),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

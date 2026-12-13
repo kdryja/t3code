@@ -597,6 +597,8 @@ export interface ProviderAdapterV2EnsureThreadInput {
 export interface ProviderAdapterV2TurnInput {
   readonly agentFeedback?: AgentFeedbackMode;
   readonly commonInstructions?: ResolvedCommonInstructions | undefined;
+  /** Local Claude plugin directory generated for centrally managed skills, when any apply. */
+  readonly centralSkillPluginDir?: string | undefined;
   readonly appThread: OrchestrationV2AppThread;
   readonly threadId: ThreadId;
   readonly runId: RunId;

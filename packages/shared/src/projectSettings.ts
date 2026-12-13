@@ -1,6 +1,7 @@
 import {
   type DisabledSkills,
   type DisabledSkillsProjectOverride,
+  mergeProjectCentralSkills,
   mergeProjectCommonInstructions,
   type McpServerConfig,
   type McpServerProjectOverrides,
@@ -164,6 +165,11 @@ function resolveProjectOverrides(
         settings.commonInstructions,
         overrides.commonInstructions,
       );
+      sources[key] = "project";
+      continue;
+    }
+    if (key === "centralSkills") {
+      effective[key] = mergeProjectCentralSkills(settings.centralSkills, overrides.centralSkills);
       sources[key] = "project";
       continue;
     }

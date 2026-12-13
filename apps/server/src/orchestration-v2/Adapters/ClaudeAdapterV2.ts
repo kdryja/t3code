@@ -2840,6 +2840,7 @@ export function makeClaudeQueryOptions(input: {
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
   readonly agentFeedback?: AgentFeedbackMode;
   readonly commonInstructions?: ResolvedCommonInstructions | undefined;
+  readonly centralSkillPluginDir?: string | undefined;
   /** The thread's T3 MCP session holds the `preview` capability. */
   readonly browserToolsAvailable?: boolean;
   /** The thread's T3 MCP session holds the `device` capability. */
@@ -2892,8 +2893,13 @@ export function makeClaudeQueryOptions(input: {
   if (requestThinkingSummaries && extraArgs["thinking-display"] === undefined) {
     extraArgs["thinking-display"] = "summarized";
   }
-  const pluginDirectories =
+  const launchPluginDirectories =
     input.settings === undefined ? [] : claudeLaunchArgPluginDirectories(input.settings.launchArgs);
+  const pluginDirectories =
+    input.centralSkillPluginDir === undefined ||
+    launchPluginDirectories.includes(input.centralSkillPluginDir)
+      ? launchPluginDirectories
+      : [...launchPluginDirectories, input.centralSkillPluginDir];
   // A bare --plugin-dir still reaches Claude, which reports the missing path.
   if (launchArgPluginDir === null) extraArgs["plugin-dir"] = null;
   const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
@@ -4574,6 +4580,7 @@ export function claudeEffectiveQueryPolicyKey(
   // Folders are fixed when a query starts, so a changed list needs a new one.
   workspace?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspace"],
   commonInstructionsFingerprint?: string,
+  centralSkillPluginDir?: string,
 ): string {
   return JSON.stringify({
     workspace,
@@ -4589,6 +4596,9 @@ export function claudeEffectiveQueryPolicyKey(
     ...(commonInstructionsFingerprint === undefined || commonInstructionsFingerprint.length === 0
       ? {}
       : { commonInstructionsFingerprint }),
+    ...(centralSkillPluginDir === undefined || centralSkillPluginDir.length === 0
+      ? {}
+      : { centralSkillPluginDir }),
   });
 }
 
@@ -15361,12 +15371,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             mcpOverrides,
             turnInput.runtimePolicy.workspace,
             turnInput.commonInstructions?.fingerprint,
+            turnInput.centralSkillPluginDir,
           );
           const queryPolicyKeyWithoutWorkspace = claudeEffectiveQueryPolicyKey(
             queryPolicy,
             mcpOverrides,
             undefined,
             turnInput.commonInstructions?.fingerprint,
+            turnInput.centralSkillPluginDir,
           );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
@@ -15600,6 +15612,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(turnInput.commonInstructions === undefined
               ? {}
               : { commonInstructions: turnInput.commonInstructions }),
+            ...(turnInput.centralSkillPluginDir === undefined
+              ? {}
+              : { centralSkillPluginDir: turnInput.centralSkillPluginDir }),
             modelSelection: turnInput.modelSelection,
             modelCatalog: catalog,
             nativeThreadId,
