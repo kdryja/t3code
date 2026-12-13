@@ -100,6 +100,12 @@ jobs:
           T3CODE_TELEMETRY_CHANNEL: dev
         run: vp run --filter t3 build
 
+      - name: Build CLI single-executable
+        shell: bash
+        env:
+          T3CODE_TELEMETRY_CHANNEL: dev
+        run: node apps/server/scripts/cli.ts build-exe --verbose
+
       - name: Build self-contained Linux x64 CLI archive
         shell: bash
         run: |
