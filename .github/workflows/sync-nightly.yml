@@ -1,0 +1,300 @@
+name: Sync Upstream Nightly & Release
+
+on:
+  schedule:
+    # Daily at 04:00 UTC (05:00 CET / 06:00 CEST)
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: Specific upstream nightly tag to sync (leave empty for latest nightly)
+        type: string
+        default: ""
+      dry_run:
+        description: Test merge and checks without pushing, tagging, or building Docker
+        type: boolean
+        default: false
+
+concurrency:
+  group: sync-nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+  packages: write
+
+jobs:
+  sync:
+    name: Sync & Verify Upstream Nightly
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      synced: ${{ steps.publish.outputs.synced || 'false' }}
+      head_sha: ${{ steps.publish.outputs.head_sha || '' }}
+      release_tag: ${{ steps.publish.outputs.release_tag || '' }}
+      version: ${{ steps.publish.outputs.version || '' }}
+    steps:
+      - name: Checkout fork main
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Resolve latest upstream nightly tag
+        id: upstream
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPLICIT_TAG: ${{ inputs.upstream_tag }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$EXPLICIT_TAG" ]]; then
+            tag="$EXPLICIT_TAG"
+          else
+            tag="$(curl -fsSL \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/pingdotgg/t3code/releases?per_page=20" \
+              | jq -r '[.[] | select(.tag_name | test("^v.*-nightly\\."))][0].tag_name // empty')"
+          fi
+          if [[ -z "$tag" ]]; then
+            echo "Could not resolve an upstream nightly release tag from pingdotgg/t3code." >&2
+            exit 1
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "Target upstream nightly: ${tag}"
+
+      - name: Fetch upstream nightly and check if already merged
+        id: check
+        shell: bash
+        env:
+          UPSTREAM_TAG: ${{ steps.upstream.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags https://github.com/pingdotgg/t3code.git \
+            "refs/tags/${UPSTREAM_TAG}:refs/tags/${UPSTREAM_TAG}"
+          upstream_sha="$(git rev-list -n 1 "$UPSTREAM_TAG")"
+          echo "upstream_sha=${upstream_sha}" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor "$UPSTREAM_TAG" HEAD; then
+            echo "Already up to date with ${UPSTREAM_TAG} (${upstream_sha:0:8})."
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          else
+            count="$(git rev-list --count "HEAD..${UPSTREAM_TAG}")"
+            echo "New upstream commits to merge: ${count} (${UPSTREAM_TAG} @ ${upstream_sha:0:8})"
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+            echo "commit_count=${count}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Attempt clean merge into main
+        id: merge
+        if: steps.check.outputs.needed == 'true'
+        shell: bash
+        env:
+          UPSTREAM_TAG: ${{ steps.upstream.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git merge --no-edit -m "chore: sync main with upstream ${UPSTREAM_TAG}" "$UPSTREAM_TAG"; then
+            echo "Merge succeeded cleanly with zero conflicts."
+            echo "clean=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          conflicts="$(git diff --name-only --diff-filter=U | sort)"
+          echo "Merge conflicts detected:"
+          echo "$conflicts"
+          git merge --abort || true
+
+          # Ensure label exists
+          gh label create "nightly-sync-conflict" \
+            --repo "$REPO" \
+            --color "D93F0B" \
+            --description "Automated upstream nightly sync requires manual conflict resolution" \
+            2>/dev/null || true
+
+          body="$(printf '%s\n' \
+            "Automated sync with upstream nightly **\`${UPSTREAM_TAG}\`** failed due to merge conflicts. \`main\` was left untouched." \
+            "" \
+            "### Conflicting files" \
+            "\`\`\`" \
+            "${conflicts}" \
+            "\`\`\`" \
+            "" \
+            "### Workflow run" \
+            "${RUN_URL}" \
+            "" \
+            "### How to resolve" \
+            "\`\`\`bash" \
+            "git checkout main && git pull" \
+            "git fetch --no-tags https://github.com/pingdotgg/t3code.git refs/tags/${UPSTREAM_TAG}:refs/tags/${UPSTREAM_TAG}" \
+            "git merge ${UPSTREAM_TAG}" \
+            "# resolve conflicts, verify checks/tests in Docker, then push main" \
+            "\`\`\`")"
+
+          existing_issue="$(gh issue list --repo "$REPO" --label "nightly-sync-conflict" --state open --json number --jq '.[0].number // empty')"
+          if [[ -n "$existing_issue" ]]; then
+            gh issue comment "$existing_issue" --repo "$REPO" --body "$body"
+            gh issue edit "$existing_issue" --repo "$REPO" --title "Nightly sync conflict: ${UPSTREAM_TAG}"
+          else
+            gh issue create --repo "$REPO" \
+              --title "Nightly sync conflict: ${UPSTREAM_TAG}" \
+              --label "nightly-sync-conflict" \
+              --body "$body"
+          fi
+
+          echo "clean=false" >> "$GITHUB_OUTPUT"
+          exit 1
+
+      - name: Setup Vite+ and workspace dependencies
+        if: steps.merge.outputs.clean == 'true'
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Verify fork typecheck, lint, and tests
+        id: verify
+        if: steps.merge.outputs.clean == 'true'
+        shell: bash
+        env:
+          UPSTREAM_TAG: ${{ steps.upstream.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          FORK_FILES=(
+            apps/server/src/auth/EnvironmentAuth.ts
+            apps/server/src/auth/EnvironmentAuthPolicy.ts
+            apps/server/src/auth/OidcAuth.ts
+            apps/server/src/auth/OidcAuth.test.ts
+            apps/server/src/auth/OidcAuthConfig.ts
+            apps/server/src/cli/config.ts
+            apps/server/src/config.ts
+            apps/server/src/instructions/resolveCommonInstructions.ts
+            apps/server/src/instructions/resolveCommonInstructions.test.ts
+            apps/server/src/mcp/resolveAgentTools.ts
+            apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
+            apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
+            apps/server/src/orchestration-v2/ProviderSessionManager.ts
+            apps/server/src/provider/CodexDeveloperInstructions.ts
+            apps/server/src/server.ts
+            apps/server/src/skills/CentralSkillMaterializer.ts
+            apps/server/src/skills/CentralSkillMaterializer.test.ts
+            apps/web/src/components/auth/PairingRouteSurface.tsx
+            apps/web/src/components/chat/ChatComposer.tsx
+            apps/web/src/components/settings/CentralSkillsSection.tsx
+            apps/web/src/components/settings/CommonInstructionsSection.tsx
+            apps/web/src/components/settings/ToolsSettingsPanel.tsx
+            packages/contracts/src/auth.ts
+            packages/contracts/src/centralSkills.ts
+            packages/contracts/src/commonInstructions.ts
+            packages/contracts/src/index.ts
+            packages/contracts/src/settings.ts
+            packages/provider-acp/src/server/adapter.ts
+            packages/provider-core/src/server/ProviderAdapter.ts
+            packages/provider-core/src/server/centralSkills.ts
+            packages/provider-core/src/server/centralSkills.test.ts
+            packages/provider-core/src/server/commonInstructions.ts
+            packages/provider-core/src/server/commonInstructions.test.ts
+            packages/provider-core/src/server/runtimeInstructions.ts
+            packages/provider-cursor/src/server/adapter.ts
+            packages/provider-muse/src/server/adapter.ts
+            packages/provider-opencode/src/server/adapter.ts
+            packages/provider-opencode/src/server/v2/adapter.ts
+            packages/shared/src/projectSettings.ts
+            packages/shared/src/serverSettings.ts
+          )
+
+          existing_files=()
+          for f in "${FORK_FILES[@]}"; do
+            if [[ -f "$f" ]]; then
+              existing_files+=("$f")
+            fi
+          done
+
+          if ! (
+            pnpm exec effect-tsgo vp check "${existing_files[@]}" &&
+            vp test run \
+              packages/provider-core/src/server/commonInstructions.test.ts \
+              packages/provider-core/src/server/centralSkills.test.ts \
+              packages/shared/src/projectSettings.test.ts \
+              packages/shared/src/serverSettings.test.ts \
+              apps/server/src/instructions/resolveCommonInstructions.test.ts \
+              apps/server/src/skills/CentralSkillMaterializer.test.ts \
+              apps/server/src/mcp/resolveAgentTools.test.ts \
+              apps/server/src/auth/EnvironmentAuthPolicy.test.ts \
+              apps/server/src/auth/OidcAuth.test.ts
+          ); then
+            gh label create "nightly-sync-conflict" \
+              --repo "$REPO" \
+              --color "D93F0B" \
+              --description "Automated upstream nightly sync requires manual conflict resolution" \
+              2>/dev/null || true
+
+            body="Automated merge with **\`${UPSTREAM_TAG}\`** had no git conflicts, but fork checks or tests failed. \`main\` was left untouched.\n\nInspect logs: ${RUN_URL}"
+            existing_issue="$(gh issue list --repo "$REPO" --label "nightly-sync-conflict" --state open --json number --jq '.[0].number // empty')"
+            if [[ -n "$existing_issue" ]]; then
+              gh issue comment "$existing_issue" --repo "$REPO" --body "$(printf '%b' "$body")"
+              gh issue edit "$existing_issue" --repo "$REPO" --title "Nightly sync check failure: ${UPSTREAM_TAG}"
+            else
+              gh issue create --repo "$REPO" \
+                --title "Nightly sync check failure: ${UPSTREAM_TAG}" \
+                --label "nightly-sync-conflict" \
+                --body "$(printf '%b' "$body")"
+            fi
+            exit 1
+          fi
+
+      - name: Push main, tag release, and publish GitHub Release
+        id: publish
+        if: steps.merge.outputs.clean == 'true' && inputs.dry_run != true
+        shell: bash
+        env:
+          UPSTREAM_TAG: ${{ steps.upstream.outputs.tag }}
+          COMMIT_COUNT: ${{ steps.check.outputs.commit_count }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          n=1
+          while git rev-parse -q --verify "refs/tags/${UPSTREAM_TAG}-fork.${n}" >/dev/null; do
+            n=$((n + 1))
+          done
+          release_tag="${UPSTREAM_TAG}-fork.${n}"
+          version="${release_tag#v}"
+          head_sha="$(git rev-parse HEAD)"
+
+          git tag -a "$release_tag" -m "Automated fork sync with upstream ${UPSTREAM_TAG}"
+          git push origin main "$release_tag"
+
+          gh release create "$release_tag" \
+            --repo "$REPO" \
+            --title "$release_tag" \
+            --prerelease \
+            --notes "Automated sync of \`main\` with ${COMMIT_COUNT} upstream commits through \`${UPSTREAM_TAG}\` (all fork checks and tests passed)."
+
+          # Close any previously open conflict issue now that main is synced cleanly.
+          for issue_num in $(gh issue list --repo "$REPO" --label "nightly-sync-conflict" --state open --json number --jq '.[].number'); do
+            gh issue close "$issue_num" --repo "$REPO" \
+              --comment "Resolved automatically by clean sync release \`${release_tag}\`."
+          done
+
+          echo "synced=true" >> "$GITHUB_OUTPUT"
+          echo "head_sha=${head_sha}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${release_tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+  build-docker:
+    name: Build & Push Docker Image
+    needs: [sync]
+    if: needs.sync.outputs.synced == 'true'
+    uses: ./.github/workflows/docker.yml
+    with:
+      ref: ${{ needs.sync.outputs.head_sha }}
+      version: ${{ needs.sync.outputs.version }}
+      release_tag: ${{ needs.sync.outputs.release_tag }}
+      push: true
