@@ -19,11 +19,15 @@ const { Children, harness } = vi.hoisted(() => ({
     leaveSettingsPage: vi.fn(),
     haptics: vi.fn(async () => {}),
     openAuthSessionAsync: vi.fn(),
+    proxyAuthAvailable: false,
+    openProxyAuthSession: vi.fn(),
+    chooseClientCert: vi.fn(),
   },
 }));
 
 vi.mock("react-native", () => ({
   ActivityIndicator: () => null,
+  Platform: { OS: "ios" },
   View: Children,
   Pressable: Children,
   Linking: { openSettings: vi.fn() },
@@ -58,6 +62,13 @@ vi.mock("expo-linking", () => ({
 }));
 vi.mock("expo-web-browser", () => ({
   openAuthSessionAsync: harness.openAuthSessionAsync,
+}));
+vi.mock("../../native/proxyAuth", () => ({
+  isAndroidProxyAuthAvailable: () => harness.proxyAuthAvailable,
+  openAndroidProxyAuthSession: harness.openProxyAuthSession,
+  chooseAndroidClientCert: harness.chooseClientCert,
+  resolveHttpsRemoteOrigin: (raw: string) =>
+    raw.includes("dryja.dev") ? `https://${raw.replace(/^https?:\/\//, "").split("/")[0]}` : null,
 }));
 vi.mock("../../components/ui/Button", () => ({
   Button: ({
@@ -252,6 +263,70 @@ it("offers OIDC sign-in when the entered server advertises auth.oauth and pairs 
       undefined,
     );
   } finally {
+    fetchSpy.mockRestore();
+    vi.useRealTimers();
+    act(() => root.unmount());
+  }
+});
+
+it("offers Android proxy/Authentik sign-in via native WebView when /api/auth/session probe is gated", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal("__DEV__", false);
+  vi.useFakeTimers();
+  harness.proxyAuthAvailable = true;
+  harness.connectPress.mockReset();
+  harness.connectPress.mockResolvedValue({ ok: true, error: null });
+  harness.openProxyAuthSession.mockReset();
+  harness.openProxyAuthSession.mockResolvedValue({
+    status: "success",
+    url: `t3code-fork://oauth-pair?pairingUrl=${encodeURIComponent("https://t3code.home.dryja.dev/pair#token=proxy-webview-secret")}`,
+    hasCookies: true,
+    hasAuthentikProxyCookie: true,
+  });
+  const fetchSpy = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(new Response("<html>Authentik Login</html>", { status: 200 }));
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    act(() => root.render(<ConnectionsNewRouteScreen route={{ params: undefined }} />));
+    const address = container.querySelector<HTMLInputElement>('input[aria-label="Address"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        address,
+        "t3code.home.dryja.dev",
+      );
+      address.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+
+    const buttons = [...container.querySelectorAll("button")];
+    const proxyButton = buttons.find((button) =>
+      button.textContent?.includes("Sign in via proxy / Authentik"),
+    );
+    expect(proxyButton).toBeDefined();
+
+    await act(async () => {
+      proxyButton!.click();
+    });
+
+    expect(harness.openProxyAuthSession).toHaveBeenCalledWith({
+      mode: "oauth-pair",
+      startUrl:
+        "https://t3code.home.dryja.dev/auth/oauth/start?client=pair&appRedirect=t3code-fork%3A%2F%2Foauth-pair",
+      targetHost: "t3code.home.dryja.dev",
+      callbackScheme: "t3code-fork",
+    });
+    expect(harness.connectPress).toHaveBeenCalledWith(
+      "https://t3code.home.dryja.dev/pair#token=proxy-webview-secret",
+      undefined,
+    );
+  } finally {
+    harness.proxyAuthAvailable = false;
     fetchSpy.mockRestore();
     vi.useRealTimers();
     act(() => root.unmount());

@@ -48,6 +48,12 @@ import { splitEnvironmentSections } from "./environmentSections";
 import { leaveSettingsPage } from "../settings/settings-navigation";
 import { workspaceHasColumns } from "../layout/workspace/workspace-selection-store";
 import { m } from "../../i18n/messages";
+import {
+  chooseAndroidClientCert,
+  isAndroidProxyAuthAvailable,
+  openAndroidProxyAuthSession,
+  resolveHttpsRemoteOrigin,
+} from "../../native/proxyAuth";
 import { openAccount } from "../layout/account-presentation";
 
 type MobileOAuthAttempt =
@@ -67,6 +73,20 @@ async function runMobileOAuthPairing(
       startPath: remoteOAuth.startPath,
       appRedirect: redirectUrl,
     });
+    if (isAndroidProxyAuthAvailable()) {
+      const callbackScheme = new URL(redirectUrl).protocol.replace(/:$/, "");
+      const targetHost = new URL(remoteOAuth.origin).hostname;
+      const result = await openAndroidProxyAuthSession({
+        mode: "oauth-pair",
+        startUrl,
+        targetHost,
+        callbackScheme,
+      });
+      if (result.status !== "success" || !result.url) return { kind: "cancelled" };
+      const callback = readOAuthPairCallbackResult(result.url);
+      if (!callback) return { kind: "missing-credential" };
+      return callback;
+    }
     const authResult = await WebBrowser.openAuthSessionAsync(startUrl, redirectUrl);
     if (authResult.type !== "success") return { kind: "cancelled" };
     const callback = readOAuthPairCallbackResult(authResult.url);
@@ -76,6 +96,20 @@ async function runMobileOAuthPairing(
     return {
       kind: "thrown",
       message: error instanceof Error && error.message ? error.message : null,
+    };
+  }
+}
+
+async function runChooseClientCertificate(
+  host: string | null,
+): Promise<{ readonly selected: boolean; readonly error: string | null }> {
+  try {
+    const cert = await chooseAndroidClientCert(host);
+    return { selected: cert !== null, error: null };
+  } catch (error) {
+    return {
+      selected: false,
+      error: error instanceof Error && error.message ? error.message : null,
     };
   }
 }
@@ -141,6 +175,7 @@ function PairingForm({
   const [codeInput, setCodeInput] = useState(initialPairing.code);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isOAuthSigningIn, setIsOAuthSigningIn] = useState(false);
+  const [isPickingCert, setIsPickingCert] = useState(false);
   const [remoteOAuthProbe, setRemoteOAuthProbe] = useState<{
     readonly host: string;
     readonly info: RemoteServerOAuthInfo;
@@ -150,6 +185,9 @@ function PairingForm({
     trimmedHostInput.length > 0 && remoteOAuthProbe?.host === trimmedHostInput
       ? remoteOAuthProbe.info
       : null;
+  const proxyAuthAvailable = isAndroidProxyAuthAvailable();
+  const fallbackProxyHttpsOrigin =
+    proxyAuthAvailable && remoteOAuth === null ? resolveHttpsRemoteOrigin(trimmedHostInput) : null;
   const [submitError, setSubmitError] = useState<string | null>(null);
   // The user's own edit or submit dismisses the dev auto-connect report.
   const [ownAttempt, setOwnAttempt] = useState(false);
@@ -158,7 +196,7 @@ function PairingForm({
     routePairingUrl,
     ownAttempt,
   );
-  const connecting = isSubmitting || isOAuthSigningIn || autoConnect.connecting;
+  const connecting = isSubmitting || isOAuthSigningIn || isPickingCert || autoConnect.connecting;
   const pairingConnectionError = submitError ?? autoConnect.error;
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const screenFocused = useIsFocused();
@@ -293,12 +331,13 @@ function PairingForm({
     }
   };
 
-  const handleOAuthSignIn = async () => {
-    if (!remoteOAuth || connecting) return;
+  const handleOAuthSignIn = async (overrideTarget?: RemoteServerOAuthInfo) => {
+    const target = overrideTarget ?? remoteOAuth;
+    if (!target || connecting) return;
     setOwnAttempt(true);
     setSubmitError(null);
     setIsOAuthSigningIn(true);
-    const attempt = await runMobileOAuthPairing(remoteOAuth);
+    const attempt = await runMobileOAuthPairing(target);
     if (!mountedRef.current) return;
     if (attempt.kind === "cancelled") {
       setIsOAuthSigningIn(false);
@@ -317,7 +356,7 @@ function PairingForm({
     if (attempt.kind === "error") {
       setSubmitError(
         attempt.code === "access_denied"
-          ? gt`Access was denied by ${{ provider: remoteOAuth.displayName }}.`
+          ? gt`Access was denied by ${{ provider: target.displayName }}.`
           : gt`Sign-in failed (${{ code: attempt.code }}). Try again.`,
       );
       setIsOAuthSigningIn(false);
@@ -339,6 +378,33 @@ function PairingForm({
       } else {
         leaveSettingsPage(navigation, workspaceHasColumns(), "SettingsEnvironments");
       }
+    }
+  };
+
+  const handleChooseClientCert = async () => {
+    if (!proxyAuthAvailable || connecting) return;
+    setOwnAttempt(true);
+    setSubmitError(null);
+    setIsPickingCert(true);
+    const parsedHost = fallbackProxyHttpsOrigin
+      ? new URL(fallbackProxyHttpsOrigin).hostname
+      : remoteOAuth
+        ? new URL(remoteOAuth.origin).hostname
+        : null;
+    const outcome = await runChooseClientCertificate(parsedHost);
+    if (!mountedRef.current) return;
+    setIsPickingCert(false);
+    if (outcome.error) {
+      setSubmitError(outcome.error);
+      return;
+    }
+    if (outcome.selected && trimmedHostInput) {
+      const targetHost = trimmedHostInput;
+      void probeRemoteServerOAuth(targetHost).then((info) => {
+        if (mountedRef.current) {
+          setRemoteOAuthProbe(info ? { host: targetHost, info } : null);
+        }
+      });
     }
   };
 
@@ -428,7 +494,7 @@ function PairingForm({
               />
             </View>
             {remoteOAuth !== null ? (
-              <View className="pt-2">
+              <View className="gap-2 pt-2">
                 <Button
                   fullWidth
                   tone="primary"
@@ -436,6 +502,31 @@ function PairingForm({
                   loading={isOAuthSigningIn}
                   disabled={connecting}
                   onPress={() => void handleOAuthSignIn()}
+                />
+              </View>
+            ) : fallbackProxyHttpsOrigin !== null ? (
+              <View className="gap-2 pt-2">
+                <Button
+                  fullWidth
+                  tone="primary"
+                  label={gt`Sign in via proxy / Authentik`}
+                  loading={isOAuthSigningIn}
+                  disabled={connecting}
+                  onPress={() =>
+                    void handleOAuthSignIn({
+                      origin: fallbackProxyHttpsOrigin,
+                      startPath: "/auth/oauth/start",
+                      displayName: "Authentik",
+                    })
+                  }
+                />
+                <Button
+                  fullWidth
+                  tone="secondary"
+                  label={gt`Select client certificate`}
+                  loading={isPickingCert}
+                  disabled={connecting}
+                  onPress={() => void handleChooseClientCert()}
                 />
               </View>
             ) : null}

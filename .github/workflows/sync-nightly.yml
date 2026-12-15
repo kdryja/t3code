@@ -199,7 +199,10 @@ jobs:
             apps/mobile/src/App.tsx
             apps/mobile/src/Stack.tsx
             apps/mobile/src/features/connection/ConnectionsNewRouteScreen.tsx
+            apps/mobile/src/features/connection/ProxyAuthSettingsSection.tsx
             apps/mobile/src/features/connection/pairing.ts
+            apps/mobile/src/features/settings/SettingsEnvironmentDetailRouteScreen.tsx
+            apps/mobile/src/features/settings/SettingsEnvironmentsRouteScreen.tsx
             apps/mobile/src/features/settings/SettingsRouteScreen.tsx
             apps/mobile/src/features/settings/SettingsToolsRouteScreen.tsx
             apps/mobile/src/features/settings/components/settings-page-targets.ts
@@ -209,6 +212,8 @@ jobs:
             apps/mobile/src/features/threads/resolveCentralProviderSkills.ts
             apps/mobile/src/features/threads/use-composer-command-menu.ts
             apps/mobile/src/lib/appLinking.ts
+            apps/mobile/src/native/proxyAuth.ts
+            apps/mobile/src/native/proxyAuthHelpers.ts
             packages/contracts/src/auth.ts
             packages/contracts/src/centralSkills.ts
             packages/contracts/src/commonInstructions.ts
@@ -252,6 +257,7 @@ jobs:
               apps/mobile/app.config.test.ts \
               apps/mobile/src/dependency-graph.test.ts \
               apps/mobile/src/reactCompilerCoverage.test.ts \
+              apps/mobile/src/native/proxyAuthHelpers.test.ts \
               apps/mobile/src/features/threads/resolveCentralProviderSkills.test.ts \
               apps/mobile/src/features/connection/ConnectionsNewRouteScreen.test.tsx
           ); then

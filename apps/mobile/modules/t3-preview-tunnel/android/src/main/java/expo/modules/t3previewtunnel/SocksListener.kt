@@ -1,5 +1,6 @@
 package expo.modules.t3previewtunnel
 
+import com.facebook.react.modules.network.OkHttpClientProvider
 import java.io.DataInputStream
 import java.io.OutputStream
 import java.net.InetAddress
@@ -41,7 +42,14 @@ internal enum class TunnelFailure(val cause: String) {
   }
 }
 
-private val client = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build()
+// Inherit the shared React Native OkHttpClient so Android KeyChain mTLS certificates and
+// WebView CookieManager proxy cookies apply to preview tunnel WebSockets too.
+private val client: OkHttpClient by lazy {
+  OkHttpClientProvider.getOkHttpClient()
+    .newBuilder()
+    .readTimeout(0, TimeUnit.MILLISECONDS)
+    .build()
+}
 
 // The webview names the host as typed, so IP literals can also arrive as domain names.
 private fun isLoopbackName(name: String): Boolean {

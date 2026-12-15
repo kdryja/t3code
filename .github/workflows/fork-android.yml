@@ -179,6 +179,7 @@ jobs:
             apps/mobile/app.config.test.ts \
             apps/mobile/src/dependency-graph.test.ts \
             apps/mobile/src/reactCompilerCoverage.test.ts \
+            apps/mobile/src/native/proxyAuthHelpers.test.ts \
             apps/mobile/src/features/threads/resolveCentralProviderSkills.test.ts \
             apps/mobile/src/features/connection/ConnectionsNewRouteScreen.test.tsx
 

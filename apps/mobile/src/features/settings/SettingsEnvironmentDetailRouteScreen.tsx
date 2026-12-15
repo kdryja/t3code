@@ -19,6 +19,11 @@ import { AsyncResult } from "effect/reactivity";
 import { useRef, useState } from "react";
 import { View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
+import {
+  isAndroidProxyAuthAvailable,
+  openAndroidProxyAuthSession,
+  resolveProxySessionTarget,
+} from "../../native/proxyAuth";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { m } from "../../i18n/messages";
 
@@ -102,6 +107,10 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
     ) ?? false;
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
   const canRead = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
+  const proxyTarget =
+    isAndroidProxyAuthAvailable() && environment && !environment.isRelayManaged
+      ? resolveProxySessionTarget(environment.displayUrl)
+      : null;
   // Provider updates run concurrently on the server; only environment-wide actions wait for them.
   const providerUpdateBlocked = !connected || pending !== null || running;
   const busy = providerUpdateBlocked || providerBusy || updatingProviders.size > 0;
@@ -241,6 +250,28 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                   void connections.onSetEnvironmentPinned(environmentId, pinned)
                 }
               />
+              {proxyTarget ? (
+                <SettingsActionRow
+                  icon="person.crop.circle"
+                  label={gt`Sign in through proxy`}
+                  description={gt`Authenticate through Authentik or your reverse proxy and reconnect.`}
+                  loading={pending === "proxy"}
+                  disabled={pending !== null}
+                  onPress={() => {
+                    void run("proxy", async () => {
+                      const result = await openAndroidProxyAuthSession({
+                        mode: "proxy-session",
+                        startUrl: proxyTarget.url,
+                        targetHost: proxyTarget.host,
+                      });
+                      if (result.status === "success") {
+                        connections.onReconnectEnvironment(environmentId);
+                        setNotice(gt`Proxy session updated. Reconnecting…`);
+                      }
+                    });
+                  }}
+                />
+              ) : null}
             </SettingsSection>
             <EnvironmentRoutesSection
               environmentId={environmentId}
