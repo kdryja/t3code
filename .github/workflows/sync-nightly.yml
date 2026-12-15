@@ -14,12 +14,17 @@ on:
         description: Test merge and checks without pushing, tagging, or building Docker
         type: boolean
         default: false
+      build_clients:
+        description: Also build Desktop installers and Android APK alongside Docker
+        type: boolean
+        default: true
 
 concurrency:
   group: sync-nightly
   cancel-in-progress: false
 
 permissions:
+  actions: read
   contents: write
   issues: write
   packages: write
@@ -186,9 +191,24 @@ jobs:
             apps/server/src/skills/CentralSkillMaterializer.test.ts
             apps/web/src/components/auth/PairingRouteSurface.tsx
             apps/web/src/components/chat/ChatComposer.tsx
+            apps/web/src/components/settings/AddEnvironmentDialog.tsx
             apps/web/src/components/settings/CentralSkillsSection.tsx
             apps/web/src/components/settings/CommonInstructionsSection.tsx
             apps/web/src/components/settings/ToolsSettingsPanel.tsx
+            apps/mobile/app.config.ts
+            apps/mobile/src/App.tsx
+            apps/mobile/src/Stack.tsx
+            apps/mobile/src/features/connection/ConnectionsNewRouteScreen.tsx
+            apps/mobile/src/features/connection/pairing.ts
+            apps/mobile/src/features/settings/SettingsRouteScreen.tsx
+            apps/mobile/src/features/settings/SettingsToolsRouteScreen.tsx
+            apps/mobile/src/features/settings/components/settings-page-targets.ts
+            apps/mobile/src/features/settings/settings-search.ts
+            apps/mobile/src/features/threads/ThreadComposer.tsx
+            apps/mobile/src/features/threads/ThreadDetailScreen.tsx
+            apps/mobile/src/features/threads/resolveCentralProviderSkills.ts
+            apps/mobile/src/features/threads/use-composer-command-menu.ts
+            apps/mobile/src/lib/appLinking.ts
             packages/contracts/src/auth.ts
             packages/contracts/src/centralSkills.ts
             packages/contracts/src/commonInstructions.ts
@@ -206,6 +226,7 @@ jobs:
             packages/provider-opencode/src/server/adapter.ts
             packages/provider-opencode/src/server/v2/adapter.ts
             packages/shared/src/projectSettings.ts
+            packages/shared/src/remote.ts
             packages/shared/src/serverSettings.ts
           )
 
@@ -227,7 +248,12 @@ jobs:
               apps/server/src/skills/CentralSkillMaterializer.test.ts \
               apps/server/src/mcp/resolveAgentTools.test.ts \
               apps/server/src/auth/EnvironmentAuthPolicy.test.ts \
-              apps/server/src/auth/OidcAuth.test.ts
+              apps/server/src/auth/OidcAuth.test.ts \
+              apps/mobile/app.config.test.ts \
+              apps/mobile/src/dependency-graph.test.ts \
+              apps/mobile/src/reactCompilerCoverage.test.ts \
+              apps/mobile/src/features/threads/resolveCentralProviderSkills.test.ts \
+              apps/mobile/src/features/connection/ConnectionsNewRouteScreen.test.tsx
           ); then
             gh label create "nightly-sync-conflict" \
               --repo "$REPO" \
@@ -298,3 +324,26 @@ jobs:
       version: ${{ needs.sync.outputs.version }}
       release_tag: ${{ needs.sync.outputs.release_tag }}
       push: true
+
+  build-desktop:
+    name: Build Fork Desktop Apps
+    needs: [sync]
+    if: needs.sync.outputs.synced == 'true' && (github.event_name == 'schedule' || inputs.build_clients != false)
+    uses: ./.github/workflows/fork-desktop.yml
+    with:
+      ref: ${{ needs.sync.outputs.head_sha }}
+      version: ${{ needs.sync.outputs.version }}
+      release_tag: ${{ needs.sync.outputs.release_tag }}
+      publish_release: true
+
+  build-android:
+    name: Build Fork Android APK
+    needs: [sync]
+    if: needs.sync.outputs.synced == 'true' && (github.event_name == 'schedule' || inputs.build_clients != false)
+    uses: ./.github/workflows/fork-android.yml
+    secrets: inherit
+    with:
+      ref: ${{ needs.sync.outputs.head_sha }}
+      version: ${{ needs.sync.outputs.version }}
+      release_tag: ${{ needs.sync.outputs.release_tag }}
+      publish_release: true

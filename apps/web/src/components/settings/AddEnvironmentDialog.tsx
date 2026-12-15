@@ -1,7 +1,12 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
 import { pipe } from "effect/Function";
-import { ChevronsLeftRightEllipsisIcon, PlusIcon, TerminalIcon } from "lucide-react";
+import { ChevronsLeftRightEllipsisIcon, LogInIcon, PlusIcon, TerminalIcon } from "lucide-react";
+import {
+  buildOAuthPairStartUrl,
+  probeRemoteServerOAuth,
+  type RemoteServerOAuthInfo,
+} from "@t3tools/shared/remote";
 import { useAtomValue } from "@effect/atom-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
@@ -131,7 +136,36 @@ export function AddEnvironmentDialog({
   const [sshHostSuggestionsOpen, setSshHostSuggestionsOpen] = useState(false);
   const highlightedSshHostRef = useRef<DesktopDiscoveredSshHost | undefined>(undefined);
   const [isAddingSavedBackend, setIsAddingSavedBackend] = useState(false);
+  const [remoteOAuthProbe, setRemoteOAuthProbe] = useState<{
+    readonly host: string;
+    readonly info: RemoteServerOAuthInfo;
+  } | null>(null);
   const savedBackendSessionRef = useRef(0);
+  const trimmedSavedBackendHost = savedBackendHost.trim();
+  const remoteOAuth =
+    open && savedBackendMode === "remote" && remoteOAuthProbe?.host === trimmedSavedBackendHost
+      ? remoteOAuthProbe.info
+      : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- probes remote /api/auth/session over the network when the user enters a remote backend host
+  useEffect(() => {
+    if (!open || savedBackendMode !== "remote" || !trimmedSavedBackendHost) {
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void probeRemoteServerOAuth(trimmedSavedBackendHost, { signal: controller.signal }).then(
+        (info) => {
+          if (!controller.signal.aborted) {
+            setRemoteOAuthProbe(info ? { host: trimmedSavedBackendHost, info } : null);
+          }
+        },
+      );
+    }, 300);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [open, savedBackendMode, trimmedSavedBackendHost]);
   const isSshDiscoveryActive = desktopBridge !== undefined && open && savedBackendMode === "ssh";
   const desktopSshHosts = useEnvironmentQuery(
     isSshDiscoveryActive ? desktopSshHostsStateAtom : null,
@@ -170,6 +204,7 @@ export function AddEnvironmentDialog({
       setSavedBackendSshHost("");
       setSavedBackendSshUsername("");
       setSavedBackendSshPort("");
+      setRemoteOAuthProbe(null);
     }
     onOpenChange(nextOpen);
   };
@@ -513,6 +548,29 @@ export function AddEnvironmentDialog({
         </div>
       ) : null}
       {renderRemoteFields()}
+      {remoteOAuth !== null ? (
+        <Button
+          variant="default"
+          className="w-full"
+          disabled={isAddingSavedBackend}
+          onClick={() => {
+            const startUrl = buildOAuthPairStartUrl({
+              origin: remoteOAuth.origin,
+              startPath: remoteOAuth.startPath,
+              ...(desktopBridge !== undefined ? { appRedirect: "t3code://pair" } : {}),
+            });
+            if (desktopBridge !== undefined) {
+              void desktopBridge.openExternal(startUrl);
+              handleOpenChange(false);
+            } else {
+              window.open(startUrl, "_blank", "noopener,noreferrer");
+            }
+          }}
+        >
+          <LogInIcon className="size-3.5" />
+          {gt`Sign in with ${{ provider: remoteOAuth.displayName }}`}
+        </Button>
+      ) : null}
       {error ? <p className="text-xs text-destructive">{error}</p> : null}
       <Button
         variant="outline"

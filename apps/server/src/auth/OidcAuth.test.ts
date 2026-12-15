@@ -20,6 +20,7 @@ import {
   OIDC_CALLBACK_PATH,
   OIDC_START_PATH,
   OIDC_TX_COOKIE_NAME,
+  sanitizePairRedirect,
   sanitizeReturnTo,
 } from "./OidcAuth.ts";
 import { parseOidcAuthConfig, type OidcAuthConfig } from "./OidcAuthConfig.ts";
@@ -446,6 +447,137 @@ describe("OidcAuth HTTP flow", () => {
           .getSetCookie()
           .some((entry) => entry.includes("t3_") && !entry.startsWith(`${OIDC_TX_COOKIE_NAME}=`)),
       ).toBe(true);
+    }),
+  );
+
+  it("sanitizes native app pairing redirects strictly to t3code* pair schemes", () => {
+    expect(sanitizePairRedirect("t3code://pair")).toBe("t3code://pair");
+    expect(sanitizePairRedirect("t3code-fork://oauth-pair")).toBe("t3code-fork://oauth-pair");
+    expect(sanitizePairRedirect("t3code-fork:///oauth-pair")).toBe("t3code-fork:///oauth-pair");
+    expect(sanitizePairRedirect("t3code-dev://pair?ignored=1#frag")).toBe("t3code-dev://pair");
+    expect(sanitizePairRedirect("https://evil.example/pair")).toBeUndefined();
+    expect(sanitizePairRedirect("javascript:alert(1)")).toBeUndefined();
+    expect(sanitizePairRedirect("t3code://evil/path")).toBeUndefined();
+    expect(sanitizePairRedirect("t3code://user@pair")).toBeUndefined();
+    expect(sanitizePairRedirect("")).toBeUndefined();
+  });
+
+  it.effect("mints a one-time pairing credential and redirects to t3code* appRedirect", () =>
+    Effect.gen(function* () {
+      const mockFetch: typeof globalThis.fetch = async (input) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url === "https://github.com/login/oauth/access_token") {
+          return new Response(JSON.stringify({ access_token: "gho_pair_token" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url === "https://api.github.com/user") {
+          return new Response(JSON.stringify({ id: 777, login: "kdryja", name: "Konrad" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url === "https://api.github.com/user/emails") {
+          return new Response(
+            JSON.stringify([{ email: "konrad@dryja.dev", primary: true, verified: true }]),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("Not Found", { status: 404 });
+      };
+
+      const parsed = parseOidcAuthConfig({
+        T3_OAUTH_PROVIDER: "github",
+        T3_OAUTH_CLIENT_ID: "gh-client",
+        T3_OAUTH_CLIENT_SECRET: "gh-secret",
+        T3_OAUTH_PUBLIC_ORIGIN: "https://t3.example.com",
+        T3_OAUTH_ALLOWED_EMAILS: "konrad@dryja.dev",
+      });
+      const web = makeTestWebHandler(parsed.config!, mockFetch);
+      yield* Effect.addFinalizer(() => Effect.promise(() => web.dispose()));
+
+      // Reject non-t3code appRedirect values up front.
+      const invalidRes = yield* Effect.promise(() =>
+        web.handler(
+          new Request(
+            `https://t3.example.com${OIDC_START_PATH}?client=pair&appRedirect=${encodeURIComponent("https://evil.example/steal")}`,
+          ),
+        ),
+      );
+      expect(invalidRes.status).toBe(400);
+
+      // Mobile / desktop deep-link flow.
+      const startRes = yield* Effect.promise(() =>
+        web.handler(
+          new Request(
+            `https://t3.example.com${OIDC_START_PATH}?client=pair&appRedirect=${encodeURIComponent("t3code-fork://oauth-pair")}`,
+          ),
+        ),
+      );
+      expect(startRes.status).toBe(302);
+      const authUrl = new URL(startRes.headers.get("location")!);
+      const state = authUrl.searchParams.get("state")!;
+      const txCookie = extractCookieValue(startRes.headers.getSetCookie(), OIDC_TX_COOKIE_NAME)!;
+
+      // Provider error redirects back to appRedirect so Custom Tabs dismisses cleanly.
+      const errorRes = yield* Effect.promise(() =>
+        web.handler(
+          new Request(
+            `https://t3.example.com${OIDC_CALLBACK_PATH}?error=access_denied&state=${encodeURIComponent(state)}`,
+            { headers: { cookie: `${OIDC_TX_COOKIE_NAME}=${txCookie}` } },
+          ),
+        ),
+      );
+      expect(errorRes.status).toBe(302);
+      expect(errorRes.headers.get("location")).toBe(
+        "t3code-fork://oauth-pair?oauth_error=access_denied",
+      );
+
+      // Successful callback mints a pairing credential and redirects with pairingUrl.
+      const callbackRes = yield* Effect.promise(() =>
+        web.handler(
+          new Request(
+            `https://t3.example.com${OIDC_CALLBACK_PATH}?code=gh-code&state=${encodeURIComponent(state)}`,
+            { headers: { cookie: `${OIDC_TX_COOKIE_NAME}=${txCookie}` } },
+          ),
+        ),
+      );
+      expect(callbackRes.status).toBe(302);
+      const location = callbackRes.headers.get("location")!;
+      expect(location.startsWith("t3code-fork://oauth-pair?pairingUrl=")).toBe(true);
+      const redirected = new URL(location);
+      const pairingUrl = redirected.searchParams.get("pairingUrl")!;
+      expect(pairingUrl.startsWith("https://t3.example.com/pair#token=")).toBe(true);
+      expect(pairingUrl.split("#token=")[1]!.length).toBeGreaterThan(10);
+
+      // Browser handoff (no appRedirect) renders a no-store HTML page with the pairing code.
+      const browserStartRes = yield* Effect.promise(() =>
+        web.handler(new Request(`https://t3.example.com${OIDC_START_PATH}?client=pair`)),
+      );
+      expect(browserStartRes.status).toBe(302);
+      const browserState = new URL(browserStartRes.headers.get("location")!).searchParams.get(
+        "state",
+      )!;
+      const browserTx = extractCookieValue(
+        browserStartRes.headers.getSetCookie(),
+        OIDC_TX_COOKIE_NAME,
+      )!;
+      const htmlRes = yield* Effect.promise(() =>
+        web.handler(
+          new Request(
+            `https://t3.example.com${OIDC_CALLBACK_PATH}?code=gh-code&state=${encodeURIComponent(browserState)}`,
+            { headers: { cookie: `${OIDC_TX_COOKIE_NAME}=${browserTx}` } },
+          ),
+        ),
+      );
+      expect(htmlRes.status).toBe(200);
+      expect(htmlRes.headers.get("content-type")).toContain("text/html");
+      expect(htmlRes.headers.get("cache-control")).toBe("no-store");
+      const body = yield* Effect.promise(() => htmlRes.text());
+      expect(body).toContain("Open in T3 Code Desktop");
+      expect(body).toContain("t3code://pair?pairingUrl=");
     }),
   );
 });

@@ -18,6 +18,7 @@ const { Children, harness } = vi.hoisted(() => ({
     },
     leaveSettingsPage: vi.fn(),
     haptics: vi.fn(async () => {}),
+    openAuthSessionAsync: vi.fn(),
   },
 }));
 
@@ -51,6 +52,27 @@ vi.mock("expo-camera", () => ({
 vi.mock("expo-haptics", () => ({
   notificationAsync: harness.haptics,
   NotificationFeedbackType: { Success: "success", Error: "error" },
+}));
+vi.mock("expo-linking", () => ({
+  createURL: (path: string) => `t3code-fork://${path}`,
+}));
+vi.mock("expo-web-browser", () => ({
+  openAuthSessionAsync: harness.openAuthSessionAsync,
+}));
+vi.mock("../../components/ui/Button", () => ({
+  Button: ({
+    label,
+    onPress,
+    disabled,
+  }: {
+    label: string;
+    onPress?: () => void;
+    disabled?: boolean;
+  }) => (
+    <button type="button" disabled={disabled} onClick={onPress}>
+      {label}
+    </button>
+  ),
 }));
 vi.mock("../../components/ui/ListRow", () => ({ ListRow: () => null }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
@@ -165,6 +187,73 @@ it("splits a pasted pairing link and preserves the code during address edits", (
       expect(code.value).toBe("replacement-code");
     }
   } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("offers OIDC sign-in when the entered server advertises auth.oauth and pairs via callback", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal("__DEV__", false);
+  vi.useFakeTimers();
+  harness.connectPress.mockReset();
+  harness.connectPress.mockResolvedValue({ ok: true, error: null });
+  harness.openAuthSessionAsync.mockReset();
+  harness.openAuthSessionAsync.mockResolvedValue({
+    type: "success",
+    url: `t3code-fork://oauth-pair?pairingUrl=${encodeURIComponent("https://t3code.home.dryja.dev/pair#token=oidc-pair-secret")}`,
+  });
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response(
+      JSON.stringify({
+        auth: {
+          oauth: {
+            displayName: "Authentik",
+            startPath: "/auth/oauth/start",
+          },
+        },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    ),
+  );
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    act(() => root.render(<ConnectionsNewRouteScreen route={{ params: undefined }} />));
+    const address = container.querySelector<HTMLInputElement>('input[aria-label="Address"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        address,
+        "t3code.home.dryja.dev",
+      );
+      address.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+
+    const buttons = [...container.querySelectorAll("button")];
+    const oauthButton = buttons.find((button) =>
+      button.textContent?.includes("Sign in with Authentik"),
+    );
+    expect(oauthButton).toBeDefined();
+
+    await act(async () => {
+      oauthButton!.click();
+    });
+
+    expect(harness.openAuthSessionAsync).toHaveBeenCalledWith(
+      "https://t3code.home.dryja.dev/auth/oauth/start?client=pair&appRedirect=t3code-fork%3A%2F%2Foauth-pair",
+      "t3code-fork://oauth-pair",
+    );
+    expect(harness.connectPress).toHaveBeenCalledWith(
+      "https://t3code.home.dryja.dev/pair#token=oidc-pair-secret",
+      undefined,
+    );
+  } finally {
+    fetchSpy.mockRestore();
+    vi.useRealTimers();
     act(() => root.unmount());
   }
 });

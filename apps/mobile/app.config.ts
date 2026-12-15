@@ -112,6 +112,18 @@ function resolveAppVariant(value: string | undefined): AppVariant {
 }
 
 const variant = VARIANT_CONFIG[APP_VARIANT];
+const resolvedAppName = repoEnv.T3CODE_MOBILE_APP_NAME?.trim() || variant.appName;
+const resolvedScheme = repoEnv.T3CODE_MOBILE_SCHEME?.trim() || variant.scheme;
+const resolvedAndroidPackage = repoEnv.T3CODE_ANDROID_PACKAGE_ID?.trim() || variant.androidPackage;
+const parsedAndroidVersionCode = Number.parseInt(
+  repoEnv.T3CODE_ANDROID_VERSION_CODE?.trim() ?? "",
+  10,
+);
+const resolvedAndroidVersionCode =
+  Number.isSafeInteger(parsedAndroidVersionCode) && parsedAndroidVersionCode > 0
+    ? parsedAndroidVersionCode
+    : undefined;
+const mobileUpdatesEnabled = repoEnv.T3CODE_MOBILE_UPDATES_ENABLED !== "0";
 // Copied thread links open the app. app.t3.codes/.well-known lists every variant's identifiers.
 const HOSTED_APP_HOST = "app.t3.codes";
 const iosBundleIdentifier = isIosPersonalTeamBuild
@@ -234,10 +246,10 @@ const sharingPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
 // Match iOS PostScript names on Android so RN and the native composer share fonts before runtime loading.
 
 const config: ExpoConfig = {
-  name: variant.appName,
+  name: resolvedAppName,
   slug: "t3-code",
   platforms: ["ios", "android"],
-  scheme: variant.scheme,
+  scheme: resolvedScheme,
   version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.6.0",
   runtimeVersion: {
     // Skip costly fingerprinting on dev launches; preview and production OTAs require matching native projects.
@@ -247,10 +259,16 @@ const config: ExpoConfig = {
   icon: variant.assets.appIcon,
   userInterfaceStyle: "automatic",
   updates: {
-    enabled: repoEnv.T3CODE_MOBILE_UPDATES_ENABLED !== "0",
-    url: "https://u.expo.dev/d763fcb8-d37c-41ea-a773-b54a0ab4a454",
-    checkAutomatically: "ON_LOAD",
-    fallbackToCacheTimeout: 0,
+    enabled: mobileUpdatesEnabled,
+    ...(mobileUpdatesEnabled
+      ? {
+          url: "https://u.expo.dev/d763fcb8-d37c-41ea-a773-b54a0ab4a454",
+          checkAutomatically: "ON_LOAD" as const,
+          fallbackToCacheTimeout: 0,
+        }
+      : {
+          checkAutomatically: "NEVER" as const,
+        }),
   },
   ios: {
     icon: variant.assets.iosIcon,
@@ -300,7 +318,10 @@ const config: ExpoConfig = {
   },
   android: {
     icon: variant.assets.appIcon,
-    package: variant.androidPackage,
+    package: resolvedAndroidPackage,
+    ...(resolvedAndroidVersionCode !== undefined
+      ? { versionCode: resolvedAndroidVersionCode }
+      : {}),
     ...(repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE
       ? { googleServicesFile: repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE }
       : {}),

@@ -49,7 +49,7 @@ import {
   type CodexFeedbackSubmission,
 } from "@t3tools/client-runtime/state/threads";
 import { useKeyboardScrollToEnd } from "@legendapp/list/keyboard";
-import { resolveProviderSkillsForCwd } from "@t3tools/client-runtime/providerSkills";
+import { resolveProviderSkillsWithCentral } from "./resolveCentralProviderSkills";
 import type { LegendListRef } from "@legendapp/list/react-native";
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import {
@@ -1384,9 +1384,12 @@ function ThreadDetailBody(
     const provider = props.serverConfig?.providers.find(
       (candidate) => candidate.instanceId === selectedInstanceId,
     );
-    return provider
-      ? resolveProviderSkillsForCwd(provider, props.threadCwd ?? props.projectWorkspaceRoot)
-      : [];
+    return resolveProviderSkillsWithCentral({
+      provider,
+      cwd: props.threadCwd ?? props.projectWorkspaceRoot,
+      serverSettings: props.serverConfig?.settings ?? null,
+      projectId: props.selectedThread.projectId,
+    });
   })();
 
   const currentPendingApprovals = () =>

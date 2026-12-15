@@ -84,6 +84,8 @@ interface OidcTransactionPayload {
   readonly nonce: string;
   readonly codeVerifier: string;
   readonly returnTo: string;
+  readonly pairMode?: boolean | undefined;
+  readonly pairRedirect?: string | undefined;
   readonly exp: number;
 }
 
@@ -187,13 +189,69 @@ async function openTransactionCookie(
     return undefined;
   }
   if (nowSeconds > parsed.exp) return undefined;
+  const pairMode = parsed.pairMode === true;
+  const pairRedirect =
+    pairMode && typeof parsed.pairRedirect === "string"
+      ? sanitizePairRedirect(parsed.pairRedirect)
+      : undefined;
+  if (pairMode && parsed.pairRedirect !== undefined && pairRedirect === undefined) {
+    return undefined;
+  }
   return {
     state: parsed.state,
     nonce: parsed.nonce,
     codeVerifier: parsed.codeVerifier,
     returnTo: sanitizeReturnTo(parsed.returnTo),
+    ...(pairMode ? { pairMode: true } : {}),
+    ...(pairRedirect !== undefined ? { pairRedirect } : {}),
     exp: parsed.exp,
   };
+}
+
+const ALLOWED_PAIR_REDIRECT_SCHEME_PATTERN = /^t3code(?:-[a-z0-9-]+)?:$/;
+
+/**
+ * Validates a native-app deep-link callback for OAuth-to-pairing handoff.
+ * Only `t3code*://pair` and `t3code*://oauth-pair` (including triple-slash Expo forms)
+ * are accepted so `/auth/oauth/callback` cannot be abused as an open redirect.
+ */
+export function sanitizePairRedirect(raw: string | null | undefined): string | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || /[\r\n\0]/.test(trimmed)) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (!ALLOWED_PAIR_REDIRECT_SCHEME_PATTERN.test(parsed.protocol)) return undefined;
+  if (parsed.username.length > 0 || parsed.password.length > 0 || parsed.port.length > 0) {
+    return undefined;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const pathname = parsed.pathname;
+  if ((host === "pair" || host === "oauth-pair") && (pathname === "" || pathname === "/")) {
+    return `${parsed.protocol}//${host}${pathname === "/" ? "/" : ""}`;
+  }
+  if (host === "" && (pathname === "/pair" || pathname === "/oauth-pair")) {
+    return `${parsed.protocol}//${pathname}`;
+  }
+  return undefined;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function appendQueryParam(baseUrl: string, key: string, value: string): string {
+  const sep = baseUrl.includes("?") ? "&" : "?";
+  return `${baseUrl}${sep}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
 }
 
 /** Ensures `returnTo` stays strictly same-origin relative to prevent open redirects. */
@@ -500,8 +558,112 @@ function clearTxCookie(secure: boolean): Cookies.Cookies {
 function errorRedirect(
   code: OidcErrorCode,
   secure: boolean,
+  pair?: { readonly pairMode: boolean; readonly pairRedirect?: string | undefined },
 ): HttpServerResponse.HttpServerResponse {
+  if (pair?.pairMode) {
+    if (pair.pairRedirect !== undefined) {
+      return redirectWithCookies(
+        appendQueryParam(pair.pairRedirect, "oauth_error", code),
+        clearTxCookie(secure),
+      );
+    }
+    const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Sign-in failed</title>
+  <style>
+    body{font-family:system-ui,-apple-system,sans-serif;background:#0a0a0a;color:#f5f5f5;margin:0;padding:32px;display:flex;justify-content:center}
+    main{max-width:440px;width:100%;background:#141414;border:1px solid #262626;border-radius:12px;padding:24px}
+    h1{font-size:18px;margin:0 0 8px}
+    p{color:#a3a3a3;font-size:14px;line-height:1.5;margin:0}
+    code{background:#222;padding:2px 6px;border-radius:4px;color:#f87171}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Sign-in could not be completed</h1>
+    <p>Error code: <code>${escapeHtml(code)}</code>. Close this window and try again.</p>
+  </main>
+</body>
+</html>`;
+    const response = HttpServerResponse.text(html, {
+      status: code === "access_denied" ? 403 : 400,
+      contentType: "text/html; charset=utf-8",
+      headers: {
+        "cache-control": "no-store",
+        pragma: "no-cache",
+        "referrer-policy": "no-referrer",
+        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'",
+      },
+    });
+    return HttpServerResponse.mergeCookies(response, clearTxCookie(secure));
+  }
   return redirectWithCookies(`/?oauth_error=${encodeURIComponent(code)}`, clearTxCookie(secure));
+}
+
+function pairCodeHandoffHtmlResponse(input: {
+  readonly displayName: string;
+  readonly origin: string;
+  readonly credential: string;
+  readonly pairingUrl: string;
+  readonly cookies: Cookies.Cookies;
+}): HttpServerResponse.HttpServerResponse {
+  const desktopUrl = appendQueryParam("t3code://pair", "pairingUrl", input.pairingUrl);
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Pair T3 Code</title>
+  <style>
+    body{font-family:system-ui,-apple-system,sans-serif;background:#0a0a0a;color:#f5f5f5;margin:0;padding:32px;display:flex;justify-content:center}
+    main{max-width:480px;width:100%;background:#141414;border:1px solid #262626;border-radius:12px;padding:24px}
+    h1{font-size:18px;margin:0 0 8px}
+    p{color:#a3a3a3;font-size:14px;line-height:1.5;margin:0 0 16px}
+    .code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;word-break:break-all;background:#0a0a0a;border:1px solid #2e2e2e;border-radius:8px;padding:12px;margin-bottom:16px}
+    .actions{display:flex;gap:10px;flex-wrap:wrap}
+    button,a.btn{display:inline-flex;align-items:center;justify-content:center;padding:10px 14px;border-radius:8px;font-size:14px;font-weight:500;text-decoration:none;cursor:pointer;border:1px solid #333;background:#262626;color:#f5f5f5}
+    a.btn.primary{background:#fafafa;color:#0a0a0a;border-color:#fafafa}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Signed in with ${escapeHtml(input.displayName)}</h1>
+    <p>Copy this one-time pairing code into T3 Code for <strong>${escapeHtml(input.origin)}</strong>, or open the Desktop app directly.</p>
+    <div class="code" id="pairing-code">${escapeHtml(input.credential)}</div>
+    <div class="actions">
+      <a class="btn primary" href="${escapeHtml(desktopUrl)}">Open in T3 Code Desktop</a>
+      <button type="button" id="copy-btn">Copy pairing code</button>
+    </div>
+  </main>
+  <script>
+    const btn = document.getElementById("copy-btn");
+    const code = document.getElementById("pairing-code")?.textContent || "";
+    btn?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(code);
+        btn.textContent = "Copied!";
+      } catch {
+        btn.textContent = "Select & copy above";
+      }
+    });
+  </script>
+</body>
+</html>`;
+  const response = HttpServerResponse.text(html, {
+    status: 200,
+    contentType: "text/html; charset=utf-8",
+    headers: {
+      "cache-control": "no-store",
+      pragma: "no-cache",
+      "referrer-policy": "no-referrer",
+      "content-security-policy":
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+    },
+  });
+  return HttpServerResponse.mergeCookies(response, input.cookies);
 }
 
 export interface OidcRouteHandlersOptions {
@@ -689,6 +851,20 @@ export function makeOidcRouteHandlers(options?: OidcRouteHandlersOptions) {
     const returnTo = sanitizeReturnTo(
       Option.isSome(reqUrl) ? reqUrl.value.searchParams.get("returnTo") : "/",
     );
+    const clientMode = Option.isSome(reqUrl) ? reqUrl.value.searchParams.get("client")?.trim() : "";
+    const pairMode = clientMode === "pair";
+    const rawAppRedirect = Option.isSome(reqUrl)
+      ? reqUrl.value.searchParams.get("appRedirect")
+      : null;
+    const pairRedirect = pairMode ? sanitizePairRedirect(rawAppRedirect) : undefined;
+    if (
+      pairMode &&
+      rawAppRedirect !== null &&
+      rawAppRedirect.trim().length > 0 &&
+      pairRedirect === undefined
+    ) {
+      return HttpServerResponse.text("Invalid appRedirect for OAuth pairing.", { status: 400 });
+    }
     const state = randomBase64Url(32);
     const nonce = randomBase64Url(32);
     const codeVerifier = randomBase64Url(48);
@@ -699,6 +875,8 @@ export function makeOidcRouteHandlers(options?: OidcRouteHandlersOptions) {
       nonce,
       codeVerifier,
       returnTo,
+      ...(pairMode ? { pairMode: true } : {}),
+      ...(pairRedirect !== undefined ? { pairRedirect } : {}),
       exp: nowSeconds + OIDC_TX_TTL_SECONDS,
     };
 
@@ -747,6 +925,14 @@ export function makeOidcRouteHandlers(options?: OidcRouteHandlersOptions) {
       return errorRedirect("invalid_state", secure);
     }
 
+    const nowMs = yield* Clock.currentTimeMillis;
+    const nowSeconds = Math.floor(nowMs / 1000);
+    const key = yield* Effect.promise(getSigningKey);
+    const txCookieValue = request.cookies[OIDC_TX_COOKIE_NAME];
+    const tx = yield* Effect.promise(() => openTransactionCookie(key, txCookieValue, nowSeconds));
+    const pairCtx =
+      tx?.pairMode === true ? { pairMode: true, pairRedirect: tx.pairRedirect } : undefined;
+
     const params = reqUrl.value.searchParams;
     const providerError = params.get("error");
     if (providerError !== null && providerError.length > 0) {
@@ -757,33 +943,29 @@ export function makeOidcRouteHandlers(options?: OidcRouteHandlersOptions) {
       return errorRedirect(
         providerError === "access_denied" ? "access_denied" : "provider_error",
         secure,
+        pairCtx,
       );
     }
 
     const code = params.get("code")?.trim() ?? "";
     const state = params.get("state")?.trim() ?? "";
     if (code.length === 0 || state.length === 0) {
-      return errorRedirect("invalid_state", secure);
+      return errorRedirect("invalid_state", secure, pairCtx);
     }
 
-    const nowMs = yield* Clock.currentTimeMillis;
-    const nowSeconds = Math.floor(nowMs / 1000);
-    const key = yield* Effect.promise(getSigningKey);
-    const txCookieValue = request.cookies[OIDC_TX_COOKIE_NAME];
-    const tx = yield* Effect.promise(() => openTransactionCookie(key, txCookieValue, nowSeconds));
     if (tx === undefined || !timingSafeEqualStrings(tx.state, state)) {
-      return errorRedirect("invalid_state", secure);
+      return errorRedirect("invalid_state", secure, pairCtx);
     }
 
     const origin = resolvePublicOrigin(oauth, request);
     if (origin === undefined) {
-      return errorRedirect("provider_error", secure);
+      return errorRedirect("provider_error", secure, pairCtx);
     }
     const discovery = yield* tryRemote("discovery", () => loadDiscovery(oauth, nowMs)).pipe(
       Effect.orElseSucceed(() => undefined),
     );
     if (discovery === undefined) {
-      return errorRedirect("provider_error", secure);
+      return errorRedirect("provider_error", secure, pairCtx);
     }
 
     const tokenBody = new URLSearchParams({
@@ -811,7 +993,7 @@ export function makeOidcRouteHandlers(options?: OidcRouteHandlersOptions) {
         : undefined;
     if (tokenResponse === undefined || accessToken === undefined) {
       yield* Effect.logWarning("OAuth token exchange failed.", { provider: oauth.provider });
-      return errorRedirect("token_exchange_failed", secure);
+      return errorRedirect("token_exchange_failed", secure, pairCtx);
     }
 
     let identity: OidcIdentity | undefined;
@@ -820,7 +1002,7 @@ export function makeOidcRouteHandlers(options?: OidcRouteHandlersOptions) {
         resolveGitHubIdentity(oauth, accessToken),
       ).pipe(Effect.orElseSucceed(() => undefined));
       if (identity === undefined) {
-        return errorRedirect("invalid_id_token", secure);
+        return errorRedirect("invalid_id_token", secure, pairCtx);
       }
     } else {
       const idToken =
@@ -829,7 +1011,7 @@ export function makeOidcRouteHandlers(options?: OidcRouteHandlersOptions) {
         yield* Effect.logWarning("OIDC callback missing id_token or jwks_uri.", {
           provider: oauth.provider,
         });
-        return errorRedirect("invalid_id_token", secure);
+        return errorRedirect("invalid_id_token", secure, pairCtx);
       }
       const jwksUri = discovery.jwks_uri;
       const claims = yield* tryRemote("verify_id_token", () =>
@@ -846,7 +1028,7 @@ export function makeOidcRouteHandlers(options?: OidcRouteHandlersOptions) {
         yield* Effect.logWarning("OIDC id_token verification failed.", {
           provider: oauth.provider,
         });
-        return errorRedirect("invalid_id_token", secure);
+        return errorRedirect("invalid_id_token", secure, pairCtx);
       }
 
       const userinfoRecord =
@@ -865,7 +1047,7 @@ export function makeOidcRouteHandlers(options?: OidcRouteHandlersOptions) {
         typeof userinfoRecord.sub === "string" &&
         userinfoRecord.sub !== claims.sub
       ) {
-        return errorRedirect("invalid_id_token", secure);
+        return errorRedirect("invalid_id_token", secure, pairCtx);
       }
 
       const rawEmail =
@@ -910,7 +1092,40 @@ export function makeOidcRouteHandlers(options?: OidcRouteHandlersOptions) {
         subject: identity.subject,
         emailVerified: identity.emailVerified,
       });
-      return errorRedirect("access_denied", secure);
+      return errorRedirect("access_denied", secure, pairCtx);
+    }
+
+    const displayIdentity = identity.email ?? identity.name ?? identity.subject;
+    const withClearedTx = clearTxCookie(secure);
+
+    if (tx.pairMode === true) {
+      const pairing = yield* serverAuth
+        .issuePairingCredential({
+          label: `${displayIdentity} via ${oauth.displayName}`,
+        })
+        .pipe(
+          Effect.tapError((cause) =>
+            Effect.logError("Failed to issue pairing credential after OAuth sign-in.", { cause }),
+          ),
+          Effect.orElseSucceed(() => undefined),
+        );
+      if (pairing === undefined) {
+        return errorRedirect("session_error", secure, pairCtx);
+      }
+      const pairingUrl = `${origin}/pair#token=${encodeURIComponent(pairing.credential)}`;
+      if (tx.pairRedirect !== undefined) {
+        return redirectWithCookies(
+          appendQueryParam(tx.pairRedirect, "pairingUrl", pairingUrl),
+          withClearedTx,
+        );
+      }
+      return pairCodeHandoffHtmlResponse({
+        displayName: oauth.displayName,
+        origin,
+        credential: pairing.credential,
+        pairingUrl,
+        cookies: withClearedTx,
+      });
     }
 
     const previousCredential = EnvironmentAuth.selectRequestCredential(
@@ -918,7 +1133,6 @@ export function makeOidcRouteHandlers(options?: OidcRouteHandlersOptions) {
       sessions.cookieName,
       sessions.legacyCookieName,
     );
-    const displayIdentity = identity.email ?? identity.name ?? identity.subject;
     const issued = yield* serverAuth
       .issueOidcBrowserSession({
         subject: `oidc:${oauth.provider}:${identity.subject}`,
@@ -939,7 +1153,6 @@ export function makeOidcRouteHandlers(options?: OidcRouteHandlersOptions) {
       return errorRedirect("session_error", secure);
     }
 
-    const withClearedTx = clearTxCookie(secure);
     const withSessionCookie = Cookies.set(withClearedTx, issued.cookieName, issued.sessionToken, {
       httpOnly: true,
       path: "/",

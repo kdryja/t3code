@@ -1,0 +1,346 @@
+name: Build Fork Desktop Apps
+
+on:
+  push:
+    tags:
+      - "v*-fork.*"
+  workflow_dispatch:
+    inputs:
+      build_linux:
+        description: Build Linux x64 AppImage
+        type: boolean
+        default: true
+      build_windows:
+        description: Build Windows x64 NSIS installer (embeds Linux WSL runtime)
+        type: boolean
+        default: true
+      build_macos:
+        description: Build macOS arm64 DMG (ad-hoc signed)
+        type: boolean
+        default: true
+      publish_release:
+        description: Attach installers to a GitHub Release
+        type: boolean
+        default: true
+      release_tag:
+        description: Optional GitHub Release tag to attach assets to (defaults to latest v*-fork.* tag or v<version>)
+        type: string
+        default: ""
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref or SHA to build
+        type: string
+        required: false
+        default: ""
+      version:
+        description: Explicit version string
+        type: string
+        required: false
+        default: ""
+      release_tag:
+        description: GitHub Release tag to attach assets to
+        type: string
+        required: false
+        default: ""
+      build_linux:
+        description: Build Linux x64 AppImage
+        type: boolean
+        required: false
+        default: true
+      build_windows:
+        description: Build Windows x64 NSIS installer
+        type: boolean
+        required: false
+        default: true
+      build_macos:
+        description: Build macOS arm64 DMG
+        type: boolean
+        required: false
+        default: true
+      publish_release:
+        description: Attach installers to the GitHub Release
+        type: boolean
+        required: false
+        default: true
+
+concurrency:
+  group: fork-desktop-${{ inputs.release_tag || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  prepare:
+    name: Build Desktop JS Bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      ref: ${{ steps.meta.outputs.ref }}
+      version: ${{ steps.meta.outputs.version }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      build_linux: ${{ steps.meta.outputs.build_linux }}
+      build_windows: ${{ steps.meta.outputs.build_windows }}
+      build_macos: ${{ steps.meta.outputs.build_macos }}
+      publish_release: ${{ steps.meta.outputs.publish_release }}
+      clerk_publishable_key: ${{ steps.public_config.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ steps.public_config.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ steps.public_config.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ steps.public_config.outputs.relay_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - name: Resolve version and targets
+        id: meta
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_BUILD_LINUX: ${{ inputs.build_linux }}
+          INPUT_BUILD_WINDOWS: ${{ inputs.build_windows }}
+          INPUT_BUILD_MACOS: ${{ inputs.build_macos }}
+          INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
+        run: |
+          set -euo pipefail
+          head_sha="$(git rev-parse HEAD)"
+          short_sha="$(git rev-parse --short=7 HEAD)"
+          base_version="$(jq -r '.version' apps/desktop/package.json)"
+
+          release_tag=""
+          if [[ -n "$INPUT_RELEASE_TAG" ]]; then
+            release_tag="$INPUT_RELEASE_TAG"
+          elif [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
+            release_tag="${GITHUB_REF_NAME}"
+          fi
+
+          if [[ -n "$INPUT_VERSION" ]]; then
+            version="$INPUT_VERSION"
+          elif [[ -n "$release_tag" && "$release_tag" == v* ]]; then
+            version="${release_tag#v}"
+          else
+            latest_tag="$(git describe --tags --abbrev=0 --match 'v*-nightly.*' 2>/dev/null || true)"
+            if [[ -n "$latest_tag" ]]; then
+              nightly_base="${latest_tag#v}"
+              nightly_base="${nightly_base%-fork.*}"
+              version="${nightly_base}-fork.${short_sha}"
+            else
+              version="${base_version}-fork.${short_sha}"
+            fi
+          fi
+
+          if [[ -z "$release_tag" ]]; then
+            release_tag="v${version}"
+          fi
+
+          build_linux="true"
+          build_windows="true"
+          build_macos="true"
+          publish_release="true"
+          if [[ "${GITHUB_EVENT_NAME}" != "push" ]]; then
+            [[ "$INPUT_BUILD_LINUX" == "false" ]] && build_linux="false"
+            [[ "$INPUT_BUILD_WINDOWS" == "false" ]] && build_windows="false"
+            [[ "$INPUT_BUILD_MACOS" == "false" ]] && build_macos="false"
+            [[ "$INPUT_PUBLISH_RELEASE" == "false" ]] && publish_release="false"
+          fi
+
+          echo "ref=${head_sha}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${release_tag}" >> "$GITHUB_OUTPUT"
+          echo "build_linux=${build_linux}" >> "$GITHUB_OUTPUT"
+          echo "build_windows=${build_windows}" >> "$GITHUB_OUTPUT"
+          echo "build_macos=${build_macos}" >> "$GITHUB_OUTPUT"
+          echo "publish_release=${publish_release}" >> "$GITHUB_OUTPUT"
+          echo "Desktop build version=${version}, release_tag=${release_tag}"
+
+      - name: Load public configuration from .env.example
+        id: public_config
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp .env.example .env
+          for pair in \
+            clerk_publishable_key:T3CODE_CLERK_PUBLISHABLE_KEY \
+            clerk_jwt_template:T3CODE_CLERK_JWT_TEMPLATE \
+            clerk_cli_oauth_client_id:T3CODE_CLERK_CLI_OAUTH_CLIENT_ID \
+            relay_url:T3CODE_RELAY_URL; do
+            out="${pair%%:*}"
+            var="${pair##*:}"
+            val="$(sed -n "s/^${var}=//p" .env.example | head -n 1)"
+            echo "${out}=${val}" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
+
+      - name: Align package versions
+        run: node scripts/update-release-package-versions.ts "${{ steps.meta.outputs.version }}"
+
+      - name: Build JS bundle
+        env:
+          T3CODE_TELEMETRY_CHANNEL: dev
+        run: vp run build:desktop:bundle
+
+      - name: Stage web asset manifest
+        shell: bash
+        run: |
+          manifest=apps/server/dist/client/.vite/manifest.json
+          if [[ -f "$manifest" ]]; then
+            cp "$manifest" apps/server/dist/client/vite-manifest.release.json
+          fi
+
+      - name: Upload JS bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: js-bundle
+          path: |
+            apps/server/dist
+            apps/desktop/dist-electron
+          if-no-files-found: error
+          retention-days: 1
+
+  desktop_linux_x64:
+    name: Desktop Linux x64
+    needs: [prepare]
+    if: needs.prepare.result == 'success' && (needs.prepare.outputs.build_linux == 'true' || needs.prepare.outputs.build_windows == 'true')
+    uses: ./.github/workflows/release-desktop.yml
+    secrets: inherit
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      ref: ${{ needs.prepare.outputs.ref }}
+      release_channel: nightly
+      relay_client_tracing: false
+      clerk_publishable_key: ${{ needs.prepare.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.prepare.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.prepare.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.prepare.outputs.relay_url }}
+      label: Linux x64
+      runner: ubuntu-24.04
+      platform: linux
+      target: AppImage
+      arch: x64
+      rust_target: x86_64-unknown-linux-gnu
+      resource_key: linux-x64
+      cli_archive: true
+      launch_check: true
+
+  desktop_win_x64:
+    name: Desktop Windows x64
+    needs: [prepare]
+    if: needs.prepare.result == 'success' && needs.prepare.outputs.build_windows == 'true'
+    uses: ./.github/workflows/release-desktop.yml
+    secrets: inherit
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      ref: ${{ needs.prepare.outputs.ref }}
+      release_channel: nightly
+      relay_client_tracing: false
+      clerk_publishable_key: ${{ needs.prepare.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.prepare.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.prepare.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.prepare.outputs.relay_url }}
+      label: Windows x64
+      runner: ubuntu-24.04
+      verify_runner: windows-2025
+      platform: win
+      target: nsis
+      arch: x64
+      rust_target: x86_64-pc-windows-msvc
+      resource_key: win32-x64
+      cli_archive: true
+
+  desktop_mac_arm64:
+    name: Desktop macOS arm64
+    needs: [prepare]
+    if: needs.prepare.result == 'success' && needs.prepare.outputs.build_macos == 'true'
+    uses: ./.github/workflows/release-desktop.yml
+    secrets: inherit
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      ref: ${{ needs.prepare.outputs.ref }}
+      release_channel: nightly
+      relay_client_tracing: false
+      clerk_publishable_key: ${{ needs.prepare.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.prepare.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.prepare.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.prepare.outputs.relay_url }}
+      label: macOS arm64
+      runner: macos-15
+      platform: mac
+      target: dmg
+      arch: arm64
+      rust_target: aarch64-apple-darwin
+      resource_key: darwin-arm64
+      cli_archive: false
+      launch_check: false
+
+  publish:
+    name: Attach Desktop Installers to Release
+    needs: [prepare, desktop_linux_x64, desktop_win_x64, desktop_mac_arm64]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.publish_release == 'true' &&
+      (needs.desktop_linux_x64.result == 'success' ||
+       needs.desktop_win_x64.result == 'success' ||
+       needs.desktop_mac_arm64.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download built desktop artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Upload assets to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          TARGET_SHA: ${{ needs.prepare.outputs.ref }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(release-assets/*)
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "No desktop release assets found." >&2
+            exit 1
+          fi
+
+          if ! gh release view "$RELEASE_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" \
+              --repo "$REPO" \
+              --target "$TARGET_SHA" \
+              --title "$RELEASE_TAG" \
+              --prerelease \
+              --notes "Fork build for \`${RELEASE_TAG}\` (unsigned/ad-hoc desktop builds)."
+          fi
+
+          gh release upload "$RELEASE_TAG" "${files[@]}" --repo "$REPO" --clobber
+          echo "Uploaded ${#files[@]} desktop assets to release ${RELEASE_TAG}."
+
+      - name: Check all requested platforms succeeded
+        shell: bash
+        env:
+          LINUX_RESULT: ${{ needs.desktop_linux_x64.result }}
+          WIN_RESULT: ${{ needs.desktop_win_x64.result }}
+          MAC_RESULT: ${{ needs.desktop_mac_arm64.result }}
+        run: |
+          set -euo pipefail
+          echo "Platform results: linux=${LINUX_RESULT}, win=${WIN_RESULT}, mac=${MAC_RESULT}"
+          if [[ "$LINUX_RESULT" == "failure" || "$WIN_RESULT" == "failure" || "$MAC_RESULT" == "failure" ]]; then
+            echo "::error::One or more desktop platform builds failed (successful platforms were still uploaded)."
+            exit 1
+          fi

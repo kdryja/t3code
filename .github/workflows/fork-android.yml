@@ -1,0 +1,271 @@
+name: Build Fork Android APK
+
+on:
+  push:
+    tags:
+      - "v*-fork.*"
+  workflow_dispatch:
+    inputs:
+      abi:
+        description: Android CPU architecture
+        type: choice
+        default: arm64-v8a
+        options:
+          - arm64-v8a
+          - arm64-v8a,armeabi-v7a
+          - x86_64
+      publish_release:
+        description: Attach APK to GitHub Release
+        type: boolean
+        default: true
+      release_tag:
+        description: Optional GitHub Release tag to attach APK to (defaults to latest v*-fork.* tag or v<version>)
+        type: string
+        default: ""
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref or SHA to build
+        type: string
+        required: false
+        default: ""
+      version:
+        description: Explicit fork version string
+        type: string
+        required: false
+        default: ""
+      release_tag:
+        description: GitHub Release tag to attach APK to
+        type: string
+        required: false
+        default: ""
+      abi:
+        description: Android CPU architecture
+        type: string
+        required: false
+        default: arm64-v8a
+      publish_release:
+        description: Attach APK to GitHub Release
+        type: boolean
+        required: false
+        default: true
+
+concurrency:
+  group: fork-android-${{ inputs.release_tag || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Build Android APK (${{ inputs.abi || 'arm64-v8a' }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+      APP_VARIANT: production
+      T3CODE_MOBILE_APP_NAME: T3 Code Fork
+      T3CODE_MOBILE_SCHEME: t3code-fork
+      T3CODE_ANDROID_PACKAGE_ID: dev.dryja.t3code
+      T3CODE_MOBILE_UPDATES_ENABLED: "0"
+      EXPO_NO_GIT_STATUS: "1"
+      CI: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - name: Resolve version and release metadata
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_ABI: ${{ inputs.abi }}
+          INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
+        run: |
+          set -euo pipefail
+          head_sha="$(git rev-parse HEAD)"
+          short_sha="$(git rev-parse --short=7 HEAD)"
+          base_version="$(jq -r '.version' apps/server/package.json)"
+
+          release_tag=""
+          if [[ -n "$INPUT_RELEASE_TAG" ]]; then
+            release_tag="$INPUT_RELEASE_TAG"
+          elif [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
+            release_tag="${GITHUB_REF_NAME}"
+          fi
+
+          if [[ -n "$INPUT_VERSION" ]]; then
+            version="$INPUT_VERSION"
+          elif [[ -n "$release_tag" && "$release_tag" == v* ]]; then
+            version="${release_tag#v}"
+          else
+            latest_tag="$(git describe --tags --abbrev=0 --match 'v*-nightly.*' 2>/dev/null || true)"
+            if [[ -n "$latest_tag" ]]; then
+              nightly_base="${latest_tag#v}"
+              nightly_base="${nightly_base%-fork.*}"
+              version="${nightly_base}-fork.${short_sha}"
+            else
+              version="${base_version}-fork.${short_sha}"
+            fi
+          fi
+
+          if [[ -z "$release_tag" ]]; then
+            release_tag="v${version}"
+          fi
+
+          abi="${INPUT_ABI:-arm64-v8a}"
+          # Monotonic versionCode so newer fork APKs upgrade cleanly in place.
+          version_code="$((1000 + GITHUB_RUN_NUMBER))"
+          publish_release="true"
+          if [[ "${GITHUB_EVENT_NAME}" != "push" && "$INPUT_PUBLISH_RELEASE" == "false" ]]; then
+            publish_release="false"
+          fi
+
+          echo "ref=${head_sha}" >> "$GITHUB_OUTPUT"
+          echo "value=${version}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${release_tag}" >> "$GITHUB_OUTPUT"
+          echo "abi=${abi}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${version_code}" >> "$GITHUB_OUTPUT"
+          echo "publish_release=${publish_release}" >> "$GITHUB_OUTPUT"
+          echo "T3CODE_ANDROID_VERSION_CODE=${version_code}" >> "$GITHUB_ENV"
+          echo "Android APK version=${version}, versionCode=${version_code}, abi=${abi}, release_tag=${release_tag}"
+
+      - name: Setup Java 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install native build tools (ccache, ninja)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ccache ninja-build
+          {
+            echo "CCACHE_DIR=$HOME/.cache/t3-android-ccache"
+            echo "CCACHE_MAXSIZE=4G"
+            echo "CCACHE_COMPILERCHECK=%compiler% -v"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+          } >> "$GITHUB_ENV"
+
+      - name: Cache Gradle and ccache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.cache/t3-android-ccache
+          key: fork-android-gradle-v1-${{ steps.version.outputs.abi }}-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/package.json', 'apps/mobile/app.config.ts', 'apps/mobile/modules/**/build.gradle*', 'apps/mobile/modules/**/CMakeLists.txt') }}
+          restore-keys: |
+            fork-android-gradle-v1-${{ steps.version.outputs.abi }}-
+            fork-android-gradle-v1-
+
+      - name: Setup Vite+ and mobile dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile... --filter=@t3tools/scripts...
+
+      - name: Run mobile fork unit tests
+        run: |
+          vp test run \
+            apps/mobile/app.config.test.ts \
+            apps/mobile/src/dependency-graph.test.ts \
+            apps/mobile/src/reactCompilerCoverage.test.ts \
+            apps/mobile/src/features/threads/resolveCentralProviderSkills.test.ts \
+            apps/mobile/src/features/connection/ConnectionsNewRouteScreen.test.tsx
+
+      - name: Expo prebuild Android project
+        working-directory: apps/mobile
+        run: vp exec expo prebuild --clean --platform android --no-install
+
+      - name: Build release APK
+        working-directory: apps/mobile/android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          ccache --zero-stats || true
+          gradle_args=(
+            ":app:assembleRelease"
+            "-PreactNativeArchitectures=${{ steps.version.outputs.abi }}"
+            "-x" "lintVitalAnalyzeRelease"
+            "-x" "lintVitalRelease"
+            "--no-daemon"
+          )
+
+          if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" && -n "$ANDROID_KEY_ALIAS" && -n "$ANDROID_KEY_PASSWORD" ]]; then
+            keystore_path="$RUNNER_TEMP/t3code-fork-release.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
+            gradle_args+=(
+              "-Pandroid.injected.signing.store.file=${keystore_path}"
+              "-Pandroid.injected.signing.store.password=${ANDROID_KEYSTORE_PASSWORD}"
+              "-Pandroid.injected.signing.key.alias=${ANDROID_KEY_ALIAS}"
+              "-Pandroid.injected.signing.key.password=${ANDROID_KEY_PASSWORD}"
+            )
+            echo "Signing Android release APK with configured repository keystore."
+          else
+            echo "No custom ANDROID_KEYSTORE_BASE64 secret configured; using Expo's deterministic debug signing key."
+          fi
+
+          ./gradlew "${gradle_args[@]}"
+          ccache --show-stats || true
+
+      - name: Stage APK artifact
+        id: stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-android
+          apk_source="apps/mobile/android/app/build/outputs/apk/release/app-release.apk"
+          if [[ ! -f "$apk_source" ]]; then
+            echo "Expected release APK at ${apk_source} was not produced." >&2
+            ls -la apps/mobile/android/app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+          abi_slug="${{ steps.version.outputs.abi }}"
+          abi_slug="${abi_slug//,/-}"
+          apk_name="t3code-fork-${{ steps.version.outputs.value }}-android-${abi_slug}.apk"
+          cp "$apk_source" "release-android/${apk_name}"
+          (cd release-android && sha256sum "${apk_name}" > "${apk_name}.sha256")
+          ls -lh release-android/
+          echo "apk_name=${apk_name}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-apk-${{ steps.version.outputs.abi }}
+          path: release-android/*
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Attach APK to GitHub Release
+        if: steps.version.outputs.publish_release == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.version.outputs.release_tag }}
+          TARGET_SHA: ${{ steps.version.outputs.ref }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$RELEASE_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" \
+              --repo "$REPO" \
+              --target "$TARGET_SHA" \
+              --title "$RELEASE_TAG" \
+              --prerelease \
+              --notes "Fork build for \`${RELEASE_TAG}\` (side-by-side Android APK \`dev.dryja.t3code\`)."
+          fi
+          gh release upload "$RELEASE_TAG" release-android/* --repo "$REPO" --clobber
+          echo "Uploaded Android APK to release ${RELEASE_TAG}."

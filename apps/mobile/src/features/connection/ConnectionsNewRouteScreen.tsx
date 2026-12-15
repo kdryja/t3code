@@ -1,4 +1,10 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  buildOAuthPairStartUrl,
+  probeRemoteServerOAuth,
+  readOAuthPairCallbackResult,
+  type RemoteServerOAuthInfo,
+} from "@t3tools/shared/remote";
 import { T, useGT } from "gt-react-native";
 import { Button } from "../../components/ui/Button";
 import { ListRow } from "../../components/ui/ListRow";
@@ -7,6 +13,8 @@ import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScroll
 import { useAuth } from "@clerk/expo";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as Haptics from "expo-haptics";
+import * as ExpoLinking from "expo-linking";
+import * as WebBrowser from "expo-web-browser";
 import {
   StackActions,
   useIsFocused,
@@ -41,6 +49,36 @@ import { leaveSettingsPage } from "../settings/settings-navigation";
 import { workspaceHasColumns } from "../layout/workspace/workspace-selection-store";
 import { m } from "../../i18n/messages";
 import { openAccount } from "../layout/account-presentation";
+
+type MobileOAuthAttempt =
+  | { readonly kind: "cancelled" }
+  | { readonly kind: "paired"; readonly pairingUrl: string }
+  | { readonly kind: "error"; readonly code: string }
+  | { readonly kind: "missing-credential" }
+  | { readonly kind: "thrown"; readonly message: string | null };
+
+async function runMobileOAuthPairing(
+  remoteOAuth: RemoteServerOAuthInfo,
+): Promise<MobileOAuthAttempt> {
+  try {
+    const redirectUrl = ExpoLinking.createURL("oauth-pair");
+    const startUrl = buildOAuthPairStartUrl({
+      origin: remoteOAuth.origin,
+      startPath: remoteOAuth.startPath,
+      appRedirect: redirectUrl,
+    });
+    const authResult = await WebBrowser.openAuthSessionAsync(startUrl, redirectUrl);
+    if (authResult.type !== "success") return { kind: "cancelled" };
+    const callback = readOAuthPairCallbackResult(authResult.url);
+    if (!callback) return { kind: "missing-credential" };
+    return callback;
+  } catch (error) {
+    return {
+      kind: "thrown",
+      message: error instanceof Error && error.message ? error.message : null,
+    };
+  }
+}
 
 type ConnectionsNewRouteParams = {
   readonly mode?: string;
@@ -102,6 +140,16 @@ function PairingForm({
   const [hostInput, setHostInput] = useState(linked?.host ?? initialPairing.host);
   const [codeInput, setCodeInput] = useState(initialPairing.code);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isOAuthSigningIn, setIsOAuthSigningIn] = useState(false);
+  const [remoteOAuthProbe, setRemoteOAuthProbe] = useState<{
+    readonly host: string;
+    readonly info: RemoteServerOAuthInfo;
+  } | null>(null);
+  const trimmedHostInput = hostInput.trim();
+  const remoteOAuth =
+    trimmedHostInput.length > 0 && remoteOAuthProbe?.host === trimmedHostInput
+      ? remoteOAuthProbe.info
+      : null;
   const [submitError, setSubmitError] = useState<string | null>(null);
   // The user's own edit or submit dismisses the dev auto-connect report.
   const [ownAttempt, setOwnAttempt] = useState(false);
@@ -110,7 +158,7 @@ function PairingForm({
     routePairingUrl,
     ownAttempt,
   );
-  const connecting = isSubmitting || autoConnect.connecting;
+  const connecting = isSubmitting || isOAuthSigningIn || autoConnect.connecting;
   const pairingConnectionError = submitError ?? autoConnect.error;
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const screenFocused = useIsFocused();
@@ -122,6 +170,24 @@ function PairingForm({
       mountedRef.current = false;
     };
   }, []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- probes remote /api/auth/session over the network when the user enters a server address
+  useEffect(() => {
+    if (!trimmedHostInput) {
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void probeRemoteServerOAuth(trimmedHostInput, { signal: controller.signal }).then((info) => {
+        if (!controller.signal.aborted && mountedRef.current) {
+          setRemoteOAuthProbe(info ? { host: trimmedHostInput, info } : null);
+        }
+      });
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [trimmedHostInput]);
   const [scannerLocked, setScannerLocked] = useState(false);
   const showSignIn = account === "signed-out" || account === "loading";
   const signInFirst = showSignIn && !routeFor && !routePairingUrl;
@@ -227,6 +293,55 @@ function PairingForm({
     }
   };
 
+  const handleOAuthSignIn = async () => {
+    if (!remoteOAuth || connecting) return;
+    setOwnAttempt(true);
+    setSubmitError(null);
+    setIsOAuthSigningIn(true);
+    const attempt = await runMobileOAuthPairing(remoteOAuth);
+    if (!mountedRef.current) return;
+    if (attempt.kind === "cancelled") {
+      setIsOAuthSigningIn(false);
+      return;
+    }
+    if (attempt.kind === "missing-credential") {
+      setSubmitError(gt`Sign-in did not return a pairing credential. Try again.`);
+      setIsOAuthSigningIn(false);
+      return;
+    }
+    if (attempt.kind === "thrown") {
+      setSubmitError(attempt.message ?? gt`Could not complete sign-in. Try again.`);
+      setIsOAuthSigningIn(false);
+      return;
+    }
+    if (attempt.kind === "error") {
+      setSubmitError(
+        attempt.code === "access_denied"
+          ? gt`Access was denied by ${{ provider: remoteOAuth.displayName }}.`
+          : gt`Sign-in failed (${{ code: attempt.code }}). Try again.`,
+      );
+      setIsOAuthSigningIn(false);
+      return;
+    }
+    const outcome = await onConnectPress(attempt.pairingUrl, routeFor);
+    if (!mountedRef.current) return;
+    setIsOAuthSigningIn(false);
+    setSubmitError(outcome.error);
+    if (!navigation.isFocused()) return;
+    void Haptics.notificationAsync(
+      outcome.ok
+        ? Haptics.NotificationFeedbackType.Success
+        : Haptics.NotificationFeedbackType.Error,
+    );
+    if (outcome.ok) {
+      if (!navigation.canGoBack()) {
+        navigation.dispatch(StackActions.replace("Home"));
+      } else {
+        leaveSettingsPage(navigation, workspaceHasColumns(), "SettingsEnvironments");
+      }
+    }
+  };
+
   const signIn = showSignIn ? (
     <View className="gap-2">
       <Button
@@ -312,6 +427,18 @@ function PairingForm({
                 }}
               />
             </View>
+            {remoteOAuth !== null ? (
+              <View className="pt-2">
+                <Button
+                  fullWidth
+                  tone="primary"
+                  label={gt`Sign in with ${{ provider: remoteOAuth.displayName }}`}
+                  loading={isOAuthSigningIn}
+                  disabled={connecting}
+                  onPress={() => void handleOAuthSignIn()}
+                />
+              </View>
+            ) : null}
             <Text
               accessibilityLiveRegion="polite"
               className={cn(

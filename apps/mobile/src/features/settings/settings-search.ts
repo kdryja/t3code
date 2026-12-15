@@ -185,6 +185,14 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`login`,
     msg({ context: "settings search keyword" })`auth`,
   ],
+  SettingsTools: [
+    msg({ context: "settings search keyword" })`tools`,
+    msg({ context: "settings search keyword" })`common instructions`,
+    msg({ context: "settings search keyword" })`instruction snippets`,
+    msg({ context: "settings search keyword" })`system prompt`,
+    msg({ context: "settings search keyword" })`central skills`,
+    msg({ context: "settings search keyword" })`skills`,
+  ],
   SettingsEnvironmentSourceControl: [
     "git",
     msg({ context: "settings search keyword" })`pull requests`,
