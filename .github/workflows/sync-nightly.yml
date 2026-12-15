@@ -177,20 +177,29 @@ jobs:
             apps/server/src/auth/OidcAuth.ts
             apps/server/src/auth/OidcAuth.test.ts
             apps/server/src/auth/OidcAuthConfig.ts
+            apps/server/src/auth/RpcAuthorization.ts
             apps/server/src/cli/config.ts
             apps/server/src/config.ts
             apps/server/src/instructions/resolveCommonInstructions.ts
             apps/server/src/instructions/resolveCommonInstructions.test.ts
             apps/server/src/mcp/resolveAgentTools.ts
+            apps/server/src/observability/RpcInstrumentation.ts
             apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
             apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
             apps/server/src/orchestration-v2/ProviderSessionManager.ts
+            apps/server/src/orchestration-v2/ThreadArtifacts.ts
+            apps/server/src/orchestration-v2/ThreadArtifacts.test.ts
             apps/server/src/provider/CodexDeveloperInstructions.ts
             apps/server/src/server.ts
             apps/server/src/skills/CentralSkillMaterializer.ts
             apps/server/src/skills/CentralSkillMaterializer.test.ts
+            apps/server/src/ws.ts
             apps/web/src/components/auth/PairingRouteSurface.tsx
             apps/web/src/components/chat/ChatComposer.tsx
+            apps/web/src/components/chat/ThreadDetailsArtifacts.tsx
+            apps/web/src/components/chat/ThreadDetailsPanel.tsx
+            apps/web/src/components/chat/threadDetailsItems.ts
+            apps/web/src/components/chat/threadDetailsItems.test.ts
             apps/web/src/components/settings/AddEnvironmentDialog.tsx
             apps/web/src/components/settings/CentralSkillsSection.tsx
             apps/web/src/components/settings/CommonInstructionsSection.tsx
@@ -210,25 +219,34 @@ jobs:
             apps/mobile/src/features/connection/ConnectionsNewRouteScreen.tsx
             apps/mobile/src/features/connection/ProxyAuthSettingsSection.tsx
             apps/mobile/src/features/connection/pairing.ts
+            apps/mobile/src/features/files/FileTreeBrowser.tsx
+            apps/mobile/src/features/files/ThreadFilesRouteScreen.tsx
+            apps/mobile/src/features/files/thread-file-navigator-pane.tsx
             apps/mobile/src/features/settings/SettingsEnvironmentDetailRouteScreen.tsx
             apps/mobile/src/features/settings/SettingsEnvironmentsRouteScreen.tsx
             apps/mobile/src/features/settings/SettingsRouteScreen.tsx
             apps/mobile/src/features/settings/SettingsToolsRouteScreen.tsx
             apps/mobile/src/features/settings/components/settings-page-targets.ts
             apps/mobile/src/features/settings/settings-search.ts
+            apps/mobile/src/features/threads/ThreadArtifactsSheet.tsx
             apps/mobile/src/features/threads/ThreadComposer.tsx
             apps/mobile/src/features/threads/ThreadDetailScreen.tsx
+            apps/mobile/src/features/threads/ThreadHeader.tsx
+            apps/mobile/src/features/threads/ThreadRouteScreen.tsx
             apps/mobile/src/features/threads/resolveCentralProviderSkills.ts
             apps/mobile/src/features/threads/use-composer-command-menu.ts
             apps/mobile/src/lib/appLinking.ts
             apps/mobile/src/native/proxyAuth.ts
             apps/mobile/src/native/proxyAuthHelpers.ts
+            packages/client-runtime/src/state/filesystem.ts
             packages/contracts/src/auth.ts
             packages/contracts/src/centralSkills.ts
             packages/contracts/src/commonInstructions.ts
             packages/contracts/src/index.ts
             packages/contracts/src/ipc.ts
+            packages/contracts/src/rpc.ts
             packages/contracts/src/settings.ts
+            packages/contracts/src/threadArtifacts.ts
             packages/provider-acp/src/server/adapter.ts
             packages/provider-core/src/server/ProviderAdapter.ts
             packages/provider-core/src/server/centralSkills.ts
@@ -264,6 +282,8 @@ jobs:
               apps/server/src/mcp/resolveAgentTools.test.ts \
               apps/server/src/auth/EnvironmentAuthPolicy.test.ts \
               apps/server/src/auth/OidcAuth.test.ts \
+              apps/server/src/orchestration-v2/ThreadArtifacts.test.ts \
+              apps/web/src/components/chat/threadDetailsItems.test.ts \
               apps/desktop/src/app/DesktopProxyAuth.test.ts \
               apps/desktop/src/window/RemoteRequestHeaders.test.ts \
               apps/mobile/app.config.test.ts \

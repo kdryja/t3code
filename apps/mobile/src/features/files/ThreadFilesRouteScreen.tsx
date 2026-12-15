@@ -74,6 +74,7 @@ import { SourceFileSurface } from "./SourceFileSurface";
 import { ReviewSelectionActionBar } from "../review/ReviewSheet";
 import { useReviewCommentSelectionController } from "../review/useReviewCommentSelectionController";
 import { ThreadFileNavigatorPane } from "./thread-file-navigator-pane";
+import { ThreadArtifactsInlineSection } from "../threads/ThreadArtifactsSheet";
 import { AppBar } from "../../components/ui/AppBar";
 import { Toast } from "../../components/ui/Toast";
 import { useContentTopInset, useUnadjustedBottomInset } from "../../components/ui/useBarInset";
@@ -555,6 +556,7 @@ export function ThreadFilesTreeScreen(props: ThreadFilesRouteScreenProps) {
       <ThreadFileNavigatorPane
         cwd={cwd}
         environmentId={environmentId}
+        threadId={threadId}
         projectName={projectName}
         selectedPath={null}
         onSelectFile={handleSelectFile}
@@ -642,6 +644,14 @@ export function ThreadFilesTreeScreen(props: ThreadFilesRouteScreenProps) {
             entriesQuery.selectPath(path);
             handleSelectFile(path);
           }}
+          headerContent={
+            <ThreadArtifactsInlineSection
+              environmentId={environmentId}
+              threadId={threadId}
+              cwd={cwd}
+              searchQuery={searchQuery}
+            />
+          }
           bottomPadding={bottomInset}
         />
         <FilesToolbarBottomFade />

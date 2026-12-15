@@ -131,6 +131,7 @@ import {
   useAdaptiveWorkspaceLayout,
   useWorkspacePaneState,
 } from "../layout/AdaptiveWorkspaceLayout";
+import { fileRoutePathSegments } from "../files/filePath";
 import { ThreadFileNavigatorPane } from "../files/thread-file-navigator-pane";
 import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import type { InspectorContent } from "../layout/inspector-panes";
@@ -1001,6 +1002,16 @@ function ThreadRouteContent(
     };
     navigation.navigate("ThreadFile", params);
   };
+  const handleSelectInspectorArtifactFile = (path: string) => {
+    if (selectedThread === null) {
+      return;
+    }
+    navigation.navigate("ThreadFile", {
+      environmentId: String(selectedThread.environmentId),
+      threadId: String(selectedThread.id),
+      path: fileRoutePathSegments(path),
+    });
+  };
   const renderGitInspector = () => (
     <GitOverviewSheet
       presentation="inspector"
@@ -1022,12 +1033,18 @@ function ThreadRouteContent(
           <ThreadFileNavigatorPane
             cwd={selectedThreadCwd}
             environmentId={selectedThread.environmentId}
+            threadId={selectedThread.id}
             projectName={selectedThreadProject?.title ?? gt`Files`}
             selectedPath={null}
             onSelectFile={(path) =>
               closeInspectorSheet
                 ? closeInspectorSheet(() => handleSelectInspectorFile(path))
                 : handleSelectInspectorFile(path)
+            }
+            onOpenArtifactPath={(path) =>
+              closeInspectorSheet
+                ? closeInspectorSheet(() => handleSelectInspectorArtifactFile(path))
+                : handleSelectInspectorArtifactFile(path)
             }
           />
         )}

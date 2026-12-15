@@ -295,6 +295,12 @@ export function createFilesystemEnvironmentAtoms<R, E>(
       tag: WS_METHODS.workspaceTaskFolder,
       staleTimeMs: 0,
     }),
+    /** Curated artifacts produced in a thread across harnesses (brain artifacts, plans, visuals, docs). */
+    threadArtifacts: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:threads:list-artifacts",
+      tag: WS_METHODS.threadsListArtifacts,
+      staleTimeMs: 3_000,
+    }),
     addTaskFolderRepository: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:workspace:add-task-folder-repository",
       tag: WS_METHODS.workspaceAddTaskFolderRepository,

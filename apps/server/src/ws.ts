@@ -5,6 +5,7 @@ import {
 } from "@t3tools/contracts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
+import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
@@ -154,6 +155,11 @@ import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
+import {
+  collectThreadArtifacts,
+  makeThreadArtifactsError,
+} from "./orchestration-v2/ThreadArtifacts.ts";
+import { makeIsServerInternalPath } from "./auth/serverInternalPaths.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
@@ -2211,6 +2217,8 @@ export const layerWsRpc = (
       const layoutCommandApprovalWrites =
         yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
       const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+      const isServerInternalPath = yield* makeIsServerInternalPath;
+      const artifactFsContext = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
@@ -4001,6 +4009,34 @@ export const layerWsRpc = (
                 (cause) => new OrchestrationDispatchCommandError({ message: cause.message, cause }),
               ),
             ),
+        [WS_METHODS.threadsListArtifacts]: Effect.fn("ws.threadsListArtifacts")(function* (input) {
+          return yield* Effect.gen(function* () {
+            const projection = yield* threadManagement.getThreadProjection(input.threadId);
+            const projectShell = yield* projectStore
+              .getShell(projection.thread.projectId)
+              .pipe(Effect.orElseSucceed(() => Option.none()));
+            const workspaceRoot =
+              projection.thread.worktreePath ??
+              (Option.isSome(projectShell) ? projectShell.value.workspaceRoot : null);
+            return yield* collectThreadArtifacts({
+              threadId: input.threadId,
+              projection,
+              workspaceRoot,
+              stateDir: config.stateDir,
+              isServerInternalPath,
+            }).pipe(Effect.provide(artifactFsContext), Effect.provide(PlatformNodeCrypto.layer));
+          }).pipe(
+            Effect.mapError((cause) =>
+              cause._tag === "ThreadArtifactsError"
+                ? cause
+                : makeThreadArtifactsError(
+                    input.threadId,
+                    "Failed to collect thread artifacts.",
+                    cause,
+                  ),
+            ),
+          );
+        }),
         [WS_METHODS.projectsCreateFromThread]: (input) =>
           threadWorkspace
             .promote(input)

@@ -1,3 +1,4 @@
+import { useNavigation } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
@@ -8,7 +9,7 @@ import {
   threadTitleActions,
   threadTitleDeadline,
 } from "@t3tools/client-runtime/state/thread-list";
-import { AuthOrchestrationOperateScope, EnvironmentId } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 
@@ -23,6 +24,7 @@ import {
 import { useNowAfter } from "../../lib/clock";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
+import { useThreadArtifactCount } from "./ThreadArtifactsSheet";
 import { useThreadListNow } from "./use-thread-list-now";
 import { useAtomCommand } from "../../state/use-atom-command";
 
@@ -56,6 +58,7 @@ export function ThreadHeader(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const navigation = useNavigation();
   const goBack = useWorkspaceBackNavigation();
   const { toggleAuxiliaryPane } = useAdaptiveWorkspaceLayout();
   const { panes } = useWorkspacePaneState();
@@ -117,8 +120,31 @@ export function ThreadHeader(props: {
   }
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
+  const rawThreadId = String(props.gitControls.threadId ?? "").trim();
+  const artifactsThreadId =
+    !props.draft && props.gitControls.hasThread !== false && rawThreadId.length > 0
+      ? ThreadId.make(rawThreadId)
+      : null;
+  const artifactCount = useThreadArtifactCount(
+    artifactsThreadId !== null ? environmentId : null,
+    artifactsThreadId,
+  );
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
   const actions: AppBarAction[] = [];
+  if (artifactsThreadId !== null && artifactCount > 0) {
+    actions.push({
+      accessibilityLabel: gt`Artifacts`,
+      icon: "doc.text",
+      separateBackground: false,
+      onPress: () => {
+        navigation.navigate("ThreadArtifacts", {
+          environmentId: String(environmentId),
+          threadId: String(artifactsThreadId),
+          ...(props.cwd ? { cwd: props.cwd } : {}),
+        });
+      },
+    });
+  }
   if (props.hasThreadCwd) {
     actions.push({
       accessibilityLabel: filesVisible ? gt`Close files` : gt`Open files`,
