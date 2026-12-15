@@ -354,6 +354,7 @@ class ProxyAuthActivity : Activity() {
   private fun finishSuccess(callbackUrl: String?) {
     if (completed) return
     completed = true
+    T3ProxyAuthNetwork.clearInternalT3CookiesForHost(targetHost)
     runCatching { CookieManager.getInstance().flush() }
     val status = T3ProxyAuthNetwork.readCookieStatus(startUrl)
     val data = Intent().apply {
@@ -368,6 +369,7 @@ class ProxyAuthActivity : Activity() {
   private fun finishCancelled() {
     if (completed) return
     completed = true
+    T3ProxyAuthNetwork.clearInternalT3CookiesForHost(targetHost)
     runCatching { CookieManager.getInstance().flush() }
     setResult(RESULT_CANCELED)
     finish()

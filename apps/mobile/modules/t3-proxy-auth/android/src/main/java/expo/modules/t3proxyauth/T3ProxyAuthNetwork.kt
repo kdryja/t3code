@@ -7,9 +7,9 @@ import android.security.KeyChain
 import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.WebView
+import com.facebook.react.modules.network.CookieJarContainer
 import com.facebook.react.modules.network.OkHttpClientFactory
 import com.facebook.react.modules.network.OkHttpClientProvider
-import com.facebook.react.modules.network.ReactCookieJarContainer
 import java.lang.ref.WeakReference
 import java.net.InetAddress
 import java.net.Socket
@@ -27,8 +27,11 @@ import javax.net.ssl.X509ExtendedKeyManager
 import javax.net.ssl.X509TrustManager
 import okhttp3.Cookie
 import okhttp3.CookieJar
+import okhttp3.Headers
 import okhttp3.HttpUrl
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Response
 
 private const val TAG = "T3ProxyAuthNetwork"
 private const val PREFS_NAME = "t3_proxy_auth"
@@ -90,14 +93,13 @@ object T3ProxyAuthNetwork {
       OkHttpClientProvider.setOkHttpClientFactory(
         object : OkHttpClientFactory {
           override fun createNewNetworkModuleClient(): OkHttpClient {
-            val cookieJarContainer = ReactCookieJarContainer().apply {
-              setCookieJar(WebViewCookieJar())
-            }
+            val cookieJarContainer = ProxyFilteringCookieJarContainer(WebViewCookieJar())
             val built = OkHttpClientProvider.createClientBuilder(application)
               .connectTimeout(0, TimeUnit.MILLISECONDS)
               .readTimeout(0, TimeUnit.MILLISECONDS)
               .writeTimeout(0, TimeUnit.MILLISECONDS)
               .cookieJar(cookieJarContainer)
+              .addNetworkInterceptor(StripInternalT3CookiesInterceptor())
               .sslSocketFactory(sslSocketFactory, platformTrustManager)
               .build()
             trackClient(built)
@@ -197,6 +199,47 @@ object T3ProxyAuthNetwork {
     )
   }
 
+  /**
+   * Internal T3 Code browser session / OAuth transaction cookies must never be sent on native API
+   * or WebSocket requests: T3 Code's server checks browser session cookies ahead of
+   * `Authorization: DPoP` and rejects mixed cookie + DPoP requests with `invalid_proof`.
+   */
+  internal fun isInternalT3CookieName(name: String): Boolean {
+    val lower = name.trim().lowercase()
+    return lower.startsWith("t3_") ||
+      lower.startsWith("__host-t3_") ||
+      lower.startsWith("__secure-t3_")
+  }
+
+  internal fun clearInternalT3CookiesForHost(host: String) {
+    val trimmedHost = host.trim()
+    if (trimmedHost.isEmpty()) return
+    val manager = runCatching { CookieManager.getInstance() }.getOrNull() ?: return
+    val urls = listOf("https://$trimmedHost/", "https://$trimmedHost/auth/oauth")
+    val internalNames = mutableSetOf<String>()
+    for (url in urls) {
+      val raw = runCatching { manager.getCookie(url) }.getOrNull() ?: continue
+      for (entry in raw.split(";")) {
+        val idx = entry.indexOf('=')
+        if (idx <= 0) continue
+        val name = entry.substring(0, idx).trim()
+        if (name.isNotEmpty() && isInternalT3CookieName(name)) {
+          internalNames.add(name)
+        }
+      }
+    }
+    if (internalNames.isEmpty()) return
+    for (name in internalNames) {
+      runCatching {
+        manager.setCookie("https://$trimmedHost/", "$name=; Max-Age=0; Path=/; Secure")
+        manager.setCookie("https://$trimmedHost/", "$name=; Max-Age=0; Path=/")
+        manager.setCookie("https://$trimmedHost/auth/oauth", "$name=; Max-Age=0; Path=/auth/oauth; Secure")
+        manager.setCookie("https://$trimmedHost/auth/oauth", "$name=; Max-Age=0; Path=/auth/oauth")
+      }
+    }
+    runCatching { manager.flush() }
+  }
+
   internal fun readCookieStatus(url: String): CookieStatusSnapshot {
     val rawCookies = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
     if (rawCookies.isNullOrBlank()) {
@@ -212,6 +255,7 @@ object T3ProxyAuthNetwork {
         val idx = entry.indexOf('=')
         if (idx <= 0) null else entry.substring(0, idx).trim().takeIf { it.isNotEmpty() }
       }
+      .filterNot { isInternalT3CookieName(it) }
       .distinct()
     val hasAuthentik = names.any { name ->
       name.startsWith("authentik_proxy", ignoreCase = true) ||
@@ -426,15 +470,95 @@ private class DynamicSSLSocketFactory(
   ): Socket = delegate.createSocket(address, port, localAddress, localPort)
 }
 
+private class ProxyFilteringCookieJarContainer(
+  private val fallbackJar: CookieJar
+) : CookieJarContainer {
+  @Volatile private var delegate: CookieJar? = fallbackJar
+
+  override fun setCookieJar(cookieJar: CookieJar) {
+    delegate = cookieJar
+  }
+
+  override fun removeCookieJar() {
+    delegate = fallbackJar
+  }
+
+  override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+    val jar = delegate ?: return
+    val filtered = cookies.filterNot { T3ProxyAuthNetwork.isInternalT3CookieName(it.name) }
+    if (filtered.isNotEmpty()) {
+      jar.saveFromResponse(url, filtered)
+    }
+  }
+
+  override fun loadForRequest(url: HttpUrl): List<Cookie> {
+    val jar = delegate ?: return emptyList()
+    val cookies = jar.loadForRequest(url)
+    val validated = ArrayList<Cookie>(cookies.size)
+    for (cookie in cookies) {
+      if (T3ProxyAuthNetwork.isInternalT3CookieName(cookie.name)) continue
+      try {
+        Headers.Builder().add(cookie.name, cookie.value)
+        validated.add(cookie)
+      } catch (_: IllegalArgumentException) {
+        // Skip invalid cookie header values, matching ReactCookieJarContainer.
+      }
+    }
+    return validated
+  }
+}
+
+private class StripInternalT3CookiesInterceptor : Interceptor {
+  override fun intercept(chain: Interceptor.Chain): Response {
+    val request = chain.request()
+    val cookieHeaders = request.headers("Cookie")
+    if (cookieHeaders.isEmpty()) {
+      return chain.proceed(request)
+    }
+    val keptPairs = mutableListOf<String>()
+    var strippedAny = false
+    for (header in cookieHeaders) {
+      for (part in header.split(";")) {
+        val trimmed = part.trim()
+        if (trimmed.isEmpty()) continue
+        val idx = trimmed.indexOf('=')
+        if (idx <= 0) {
+          keptPairs.add(trimmed)
+          continue
+        }
+        val name = trimmed.substring(0, idx).trim()
+        if (T3ProxyAuthNetwork.isInternalT3CookieName(name)) {
+          strippedAny = true
+        } else {
+          keptPairs.add(trimmed)
+        }
+      }
+    }
+    if (!strippedAny) {
+      return chain.proceed(request)
+    }
+    val builder = request.newBuilder().removeHeader("Cookie")
+    if (keptPairs.isNotEmpty()) {
+      builder.header("Cookie", keptPairs.joinToString("; "))
+    }
+    return chain.proceed(builder.build())
+  }
+}
+
 private class WebViewCookieJar : CookieJar {
   override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
     if (cookies.isEmpty()) return
     val manager = runCatching { CookieManager.getInstance() }.getOrNull() ?: return
     val urlString = url.toString()
+    var savedAny = false
     for (cookie in cookies) {
+      if (T3ProxyAuthNetwork.isInternalT3CookieName(cookie.name)) continue
       runCatching { manager.setCookie(urlString, cookie.toString()) }
+      savedAny = true
     }
-    runCatching { manager.flush() }
+    if (savedAny) {
+      runCatching { manager.flush() }
+    }
   }
 
   override fun loadForRequest(url: HttpUrl): List<Cookie> {
@@ -447,7 +571,7 @@ private class WebViewCookieJar : CookieJar {
       if (idx <= 0) continue
       val name = part.substring(0, idx).trim()
       val value = part.substring(idx + 1).trim()
-      if (name.isEmpty()) continue
+      if (name.isEmpty() || T3ProxyAuthNetwork.isInternalT3CookieName(name)) continue
       runCatching {
         Cookie.Builder()
           .name(name)
