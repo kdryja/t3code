@@ -6,18 +6,18 @@ on:
       - "v*-fork.*"
   workflow_dispatch:
     inputs:
-      build_linux:
-        description: Build Linux x64 AppImage
-        type: boolean
-        default: true
       build_windows:
         description: Build Windows x64 NSIS installer (embeds Linux WSL runtime)
         type: boolean
         default: true
-      build_macos:
-        description: Build macOS arm64 DMG (ad-hoc signed)
+      build_linux:
+        description: Also build Linux x64 AppImage
         type: boolean
-        default: true
+        default: false
+      build_macos:
+        description: Also build macOS arm64 DMG (ad-hoc signed)
+        type: boolean
+        default: false
       publish_release:
         description: Attach installers to a GitHub Release
         type: boolean
@@ -43,21 +43,21 @@ on:
         type: string
         required: false
         default: ""
-      build_linux:
-        description: Build Linux x64 AppImage
-        type: boolean
-        required: false
-        default: true
       build_windows:
         description: Build Windows x64 NSIS installer
         type: boolean
         required: false
         default: true
-      build_macos:
-        description: Build macOS arm64 DMG
+      build_linux:
+        description: Also build Linux x64 AppImage
         type: boolean
         required: false
-        default: true
+        default: false
+      build_macos:
+        description: Also build macOS arm64 DMG
+        type: boolean
+        required: false
+        default: false
       publish_release:
         description: Attach installers to the GitHub Release
         type: boolean
@@ -81,8 +81,8 @@ jobs:
       ref: ${{ steps.meta.outputs.ref }}
       version: ${{ steps.meta.outputs.version }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
-      build_linux: ${{ steps.meta.outputs.build_linux }}
       build_windows: ${{ steps.meta.outputs.build_windows }}
+      build_linux: ${{ steps.meta.outputs.build_linux }}
       build_macos: ${{ steps.meta.outputs.build_macos }}
       publish_release: ${{ steps.meta.outputs.publish_release }}
       clerk_publishable_key: ${{ steps.public_config.outputs.clerk_publishable_key }}
@@ -102,8 +102,8 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
-          INPUT_BUILD_LINUX: ${{ inputs.build_linux }}
           INPUT_BUILD_WINDOWS: ${{ inputs.build_windows }}
+          INPUT_BUILD_LINUX: ${{ inputs.build_linux }}
           INPUT_BUILD_MACOS: ${{ inputs.build_macos }}
           INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
         run: |
@@ -138,25 +138,25 @@ jobs:
             release_tag="v${version}"
           fi
 
-          build_linux="true"
           build_windows="true"
-          build_macos="true"
+          build_linux="false"
+          build_macos="false"
           publish_release="true"
           if [[ "${GITHUB_EVENT_NAME}" != "push" ]]; then
-            [[ "$INPUT_BUILD_LINUX" == "false" ]] && build_linux="false"
             [[ "$INPUT_BUILD_WINDOWS" == "false" ]] && build_windows="false"
-            [[ "$INPUT_BUILD_MACOS" == "false" ]] && build_macos="false"
+            [[ "$INPUT_BUILD_LINUX" == "true" ]] && build_linux="true"
+            [[ "$INPUT_BUILD_MACOS" == "true" ]] && build_macos="true"
             [[ "$INPUT_PUBLISH_RELEASE" == "false" ]] && publish_release="false"
           fi
 
           echo "ref=${head_sha}" >> "$GITHUB_OUTPUT"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "release_tag=${release_tag}" >> "$GITHUB_OUTPUT"
-          echo "build_linux=${build_linux}" >> "$GITHUB_OUTPUT"
           echo "build_windows=${build_windows}" >> "$GITHUB_OUTPUT"
+          echo "build_linux=${build_linux}" >> "$GITHUB_OUTPUT"
           echo "build_macos=${build_macos}" >> "$GITHUB_OUTPUT"
           echo "publish_release=${publish_release}" >> "$GITHUB_OUTPUT"
-          echo "Desktop build version=${version}, release_tag=${release_tag}"
+          echo "Desktop build version=${version}, release_tag=${release_tag}, win=${build_windows}, linux=${build_linux}, mac=${build_macos}"
 
       - name: Load public configuration from .env.example
         id: public_config
@@ -206,10 +206,96 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Lean WSL runtime builder: when Windows is enabled without the full Linux desktop app,
+  # build only the Linux x64 CLI archive (`cli-linux-x64`) that Windows embeds for WSL2.
+  # Job name ends with "Build Linux x64" so release-desktop.yml's wait step tracks it cleanly.
+  wsl_runtime_linux_x64:
+    name: Build Linux x64
+    needs: [prepare]
+    if: needs.prepare.result == 'success' && needs.prepare.outputs.build_windows == 'true' && needs.prepare.outputs.build_linux != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3... --filter=@t3tools/scripts...
+
+      - name: Download JS bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: js-bundle
+          path: apps
+
+      - name: Cache resource monitor
+        id: resource_monitor_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/resource-monitor/target/x86_64-unknown-linux-gnu/release/t3-resource-monitor
+          key: resource-monitor-x86_64-unknown-linux-gnu-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/build.rs', 'native/resource-monitor/src/**') }}
+
+      - name: Setup Rust
+        if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Build resource monitor
+        if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-unknown-linux-gnu
+
+      - name: Align package versions
+        run: node scripts/update-release-package-versions.ts "${{ needs.prepare.outputs.version }}"
+
+      - name: Apply web client branding
+        shell: bash
+        run: |
+          brand=production
+          if [[ "${{ needs.prepare.outputs.version }}" =~ -nightly\.[0-9]{8}\.[0-9]+ ]]; then brand=nightly; fi
+          node scripts/apply-web-brand-assets.ts "$brand" apps/server/dist/client
+
+      - name: Build CLI single-executable
+        env:
+          T3CODE_TELEMETRY_CHANNEL: dev
+        run: node apps/server/scripts/cli.ts build-exe --verbose
+
+      - name: Stage resource monitor and build Linux CLI archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          target_dir="$RUNNER_TEMP/cli-resource-monitor/linux-x64"
+          mkdir -p "$target_dir"
+          cp native/resource-monitor/target/x86_64-unknown-linux-gnu/release/t3-resource-monitor "$target_dir/t3-resource-monitor"
+          command -v patchelf || { sudo apt-get update && sudo apt-get install -y patchelf; }
+          node scripts/build-cli-archive.ts \
+            --platform linux \
+            --arch x64 \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --resource-monitor-dir "$RUNNER_TEMP/cli-resource-monitor" \
+            --output-dir release-cli
+          node scripts/smoke-cli-archive.ts \
+            --archive release-cli/* \
+            --expect-version "${{ needs.prepare.outputs.version }}"
+
+      - name: Upload Linux CLI archive for WSL
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-linux-x64
+          path: release-cli/*
+          if-no-files-found: error
+          compression-level: 0
+
   desktop_linux_x64:
     name: Desktop Linux x64
     needs: [prepare]
-    if: needs.prepare.result == 'success' && (needs.prepare.outputs.build_linux == 'true' || needs.prepare.outputs.build_windows == 'true')
+    if: needs.prepare.result == 'success' && needs.prepare.outputs.build_linux == 'true'
     uses: ./.github/workflows/release-desktop.yml
     secrets: inherit
     with:
@@ -283,13 +369,13 @@ jobs:
 
   publish:
     name: Attach Desktop Installers to Release
-    needs: [prepare, desktop_linux_x64, desktop_win_x64, desktop_mac_arm64]
+    needs: [prepare, wsl_runtime_linux_x64, desktop_linux_x64, desktop_win_x64, desktop_mac_arm64]
     if: >-
       always() &&
       needs.prepare.result == 'success' &&
       needs.prepare.outputs.publish_release == 'true' &&
-      (needs.desktop_linux_x64.result == 'success' ||
-       needs.desktop_win_x64.result == 'success' ||
+      (needs.desktop_win_x64.result == 'success' ||
+       needs.desktop_linux_x64.result == 'success' ||
        needs.desktop_mac_arm64.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -325,7 +411,7 @@ jobs:
               --target "$TARGET_SHA" \
               --title "$RELEASE_TAG" \
               --prerelease \
-              --notes "Fork build for \`${RELEASE_TAG}\` (unsigned/ad-hoc desktop builds)."
+              --notes "Fork build for \`${RELEASE_TAG}\` (unsigned Windows NSIS installer with bundled WSL runtime)."
           fi
 
           gh release upload "$RELEASE_TAG" "${files[@]}" --repo "$REPO" --clobber
@@ -334,13 +420,13 @@ jobs:
       - name: Check all requested platforms succeeded
         shell: bash
         env:
-          LINUX_RESULT: ${{ needs.desktop_linux_x64.result }}
           WIN_RESULT: ${{ needs.desktop_win_x64.result }}
+          LINUX_RESULT: ${{ needs.desktop_linux_x64.result }}
           MAC_RESULT: ${{ needs.desktop_mac_arm64.result }}
         run: |
           set -euo pipefail
-          echo "Platform results: linux=${LINUX_RESULT}, win=${WIN_RESULT}, mac=${MAC_RESULT}"
-          if [[ "$LINUX_RESULT" == "failure" || "$WIN_RESULT" == "failure" || "$MAC_RESULT" == "failure" ]]; then
+          echo "Platform results: win=${WIN_RESULT}, linux=${LINUX_RESULT}, mac=${MAC_RESULT}"
+          if [[ "$WIN_RESULT" == "failure" || "$LINUX_RESULT" == "failure" || "$MAC_RESULT" == "failure" ]]; then
             echo "::error::One or more desktop platform builds failed (successful platforms were still uploaded)."
             exit 1
           fi
