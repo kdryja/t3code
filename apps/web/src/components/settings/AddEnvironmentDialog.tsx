@@ -5,6 +5,8 @@ import { ChevronsLeftRightEllipsisIcon, LogInIcon, PlusIcon, TerminalIcon } from
 import {
   buildOAuthPairStartUrl,
   probeRemoteServerOAuth,
+  readOAuthPairCallbackResult,
+  resolveRemoteHttpOrigin,
   type RemoteServerOAuthInfo,
 } from "@t3tools/shared/remote";
 import { useAtomValue } from "@effect/atom-react";
@@ -136,6 +138,7 @@ export function AddEnvironmentDialog({
   const [sshHostSuggestionsOpen, setSshHostSuggestionsOpen] = useState(false);
   const highlightedSshHostRef = useRef<DesktopDiscoveredSshHost | undefined>(undefined);
   const [isAddingSavedBackend, setIsAddingSavedBackend] = useState(false);
+  const [isSigningInWithProxyAuth, setIsSigningInWithProxyAuth] = useState(false);
   const [remoteOAuthProbe, setRemoteOAuthProbe] = useState<{
     readonly host: string;
     readonly info: RemoteServerOAuthInfo;
@@ -146,6 +149,12 @@ export function AddEnvironmentDialog({
     open && savedBackendMode === "remote" && remoteOAuthProbe?.host === trimmedSavedBackendHost
       ? remoteOAuthProbe.info
       : null;
+  const fallbackDesktopProxyOrigin = (() => {
+    if (!open || savedBackendMode !== "remote" || remoteOAuth !== null) return null;
+    if (!desktopBridge?.proxyAuth || !trimmedSavedBackendHost) return null;
+    const origin = resolveRemoteHttpOrigin(trimmedSavedBackendHost);
+    return origin && origin.startsWith("https://") ? origin : null;
+  })();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- probes remote /api/auth/session over the network when the user enters a remote backend host
   useEffect(() => {
     if (!open || savedBackendMode !== "remote" || !trimmedSavedBackendHost) {
@@ -548,17 +557,109 @@ export function AddEnvironmentDialog({
         </div>
       ) : null}
       {renderRemoteFields()}
-      {remoteOAuth !== null ? (
+      {remoteOAuth !== null || fallbackDesktopProxyOrigin !== null ? (
         <Button
           variant="default"
           className="w-full"
-          disabled={isAddingSavedBackend}
+          disabled={isAddingSavedBackend || isSigningInWithProxyAuth}
           onClick={() => {
+            const target: RemoteServerOAuthInfo = remoteOAuth ?? {
+              origin: fallbackDesktopProxyOrigin!,
+              startPath: "/auth/oauth/start",
+              displayName: "Authentik",
+            };
             const startUrl = buildOAuthPairStartUrl({
-              origin: remoteOAuth.origin,
-              startPath: remoteOAuth.startPath,
+              origin: target.origin,
+              startPath: target.startPath,
               ...(desktopBridge !== undefined ? { appRedirect: "t3code://pair" } : {}),
             });
+            if (desktopBridge?.proxyAuth !== undefined) {
+              const session = savedBackendSessionRef.current;
+              setIsSigningInWithProxyAuth(true);
+              onErrorChange(null);
+              const parsedOrigin = URL.parse(target.origin);
+              void desktopBridge.proxyAuth
+                .openAuthSession({
+                  mode: "oauth-pair",
+                  startUrl,
+                  targetHost: parsedOrigin?.hostname ?? null,
+                  callbackScheme: "t3code",
+                })
+                .then(async (authResult) => {
+                  if (session !== savedBackendSessionRef.current) return;
+                  if (authResult.status !== "success" || !authResult.url) {
+                    setIsSigningInWithProxyAuth(false);
+                    return;
+                  }
+                  const callback = readOAuthPairCallbackResult(authResult.url);
+                  if (!callback) {
+                    const message = gt`Sign-in did not return a pairing credential. Try again.`;
+                    onErrorChange(message);
+                    setIsSigningInWithProxyAuth(false);
+                    return;
+                  }
+                  if (callback.kind === "error") {
+                    const message =
+                      callback.code === "access_denied"
+                        ? gt`Access was denied by ${{ provider: target.displayName }}.`
+                        : gt`Sign-in failed (${{ code: callback.code }}). Try again.`;
+                    onErrorChange(message);
+                    setIsSigningInWithProxyAuth(false);
+                    return;
+                  }
+                  let remotePairingInput: ReturnType<typeof parseRemotePairingFields>;
+                  try {
+                    remotePairingInput = parseRemotePairingFields({
+                      host: callback.pairingUrl,
+                      pairingCode: "",
+                    });
+                  } catch (parseError) {
+                    const message =
+                      parseError instanceof Error
+                        ? (thrownErrorMessage(parseError, m) ?? parseError.message)
+                        : gt`Could not complete sign-in.`;
+                    onErrorChange(message);
+                    setIsSigningInWithProxyAuth(false);
+                    return;
+                  }
+                  const expected = routeTarget ?? prefill;
+                  const result = await connectPairing({
+                    ...remotePairingInput,
+                    ...(expected ? { expectedEnvironmentId: expected.environmentId } : {}),
+                  });
+                  if (session !== savedBackendSessionRef.current) return;
+                  setIsSigningInWithProxyAuth(false);
+                  if (result._tag === "Failure") {
+                    if (!isAtomCommandInterrupted(result)) {
+                      const failure = squashAtomCommandFailure(result);
+                      const message =
+                        failure instanceof Error
+                          ? (thrownErrorMessage(failure, m) ?? failure.message)
+                          : gt`Failed to add backend.`;
+                      onErrorChange(message);
+                      toastManager.add(
+                        stackedThreadToast({
+                          type: "error",
+                          title: gt`Could not add backend`,
+                          description: message,
+                        }),
+                      );
+                    }
+                    return;
+                  }
+                  handleOpenChange(false);
+                })
+                .catch((authError: unknown) => {
+                  if (session !== savedBackendSessionRef.current) return;
+                  const message =
+                    authError instanceof Error
+                      ? (thrownErrorMessage(authError, m) ?? authError.message)
+                      : gt`Could not complete sign-in.`;
+                  onErrorChange(message);
+                  setIsSigningInWithProxyAuth(false);
+                });
+              return;
+            }
             if (desktopBridge !== undefined) {
               void desktopBridge.openExternal(startUrl);
               handleOpenChange(false);
@@ -568,7 +669,9 @@ export function AddEnvironmentDialog({
           }}
         >
           <LogInIcon className="size-3.5" />
-          {gt`Sign in with ${{ provider: remoteOAuth.displayName }}`}
+          {remoteOAuth !== null
+            ? gt`Sign in with ${{ provider: remoteOAuth.displayName }}`
+            : gt`Sign in via proxy / Authentik`}
         </Button>
       ) : null}
       {error ? <p className="text-xs text-destructive">{error}</p> : null}

@@ -607,4 +607,16 @@ contextBridge.exposeInMainWorld("desktopBridge", {
         ipcRenderer.removeListener(IpcChannels.PREVIEW_FIND_RESULT_CHANNEL, wrappedListener);
     },
   },
+  proxyAuth: {
+    getClientCertInfo: () =>
+      ipcRenderer.invoke(IpcChannels.PROXY_AUTH_GET_CLIENT_CERT_INFO_CHANNEL),
+    resetClientCertSelection: () =>
+      ipcRenderer.invoke(IpcChannels.PROXY_AUTH_RESET_CLIENT_CERT_CHANNEL),
+    getCookieStatus: (url) =>
+      ipcRenderer.invoke(IpcChannels.PROXY_AUTH_GET_COOKIE_STATUS_CHANNEL, url),
+    clearProxyCookies: (url = null) =>
+      ipcRenderer.invoke(IpcChannels.PROXY_AUTH_CLEAR_COOKIES_CHANNEL, url),
+    openAuthSession: (input) =>
+      ipcRenderer.invoke(IpcChannels.PROXY_AUTH_OPEN_SESSION_CHANNEL, input),
+  },
 } satisfies DesktopBridge);

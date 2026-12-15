@@ -194,7 +194,16 @@ jobs:
             apps/web/src/components/settings/AddEnvironmentDialog.tsx
             apps/web/src/components/settings/CentralSkillsSection.tsx
             apps/web/src/components/settings/CommonInstructionsSection.tsx
+            apps/web/src/components/settings/ConnectionsSettings.tsx
+            apps/web/src/components/settings/DesktopProxyAuthSettings.tsx
             apps/web/src/components/settings/ToolsSettingsPanel.tsx
+            apps/desktop/src/app/DesktopProxyAuth.ts
+            apps/desktop/src/ipc/DesktopIpcHandlers.ts
+            apps/desktop/src/ipc/channels.ts
+            apps/desktop/src/ipc/methods/proxyAuth.ts
+            apps/desktop/src/main.ts
+            apps/desktop/src/preload.ts
+            apps/desktop/src/window/RemoteRequestHeaders.ts
             apps/mobile/app.config.ts
             apps/mobile/src/App.tsx
             apps/mobile/src/Stack.tsx
@@ -218,6 +227,7 @@ jobs:
             packages/contracts/src/centralSkills.ts
             packages/contracts/src/commonInstructions.ts
             packages/contracts/src/index.ts
+            packages/contracts/src/ipc.ts
             packages/contracts/src/settings.ts
             packages/provider-acp/src/server/adapter.ts
             packages/provider-core/src/server/ProviderAdapter.ts
@@ -254,6 +264,8 @@ jobs:
               apps/server/src/mcp/resolveAgentTools.test.ts \
               apps/server/src/auth/EnvironmentAuthPolicy.test.ts \
               apps/server/src/auth/OidcAuth.test.ts \
+              apps/desktop/src/app/DesktopProxyAuth.test.ts \
+              apps/desktop/src/window/RemoteRequestHeaders.test.ts \
               apps/mobile/app.config.test.ts \
               apps/mobile/src/dependency-graph.test.ts \
               apps/mobile/src/reactCompilerCoverage.test.ts \

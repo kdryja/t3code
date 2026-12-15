@@ -1126,6 +1126,39 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
+export const DesktopProxyClientCertInfoSchema = Schema.Struct({
+  selectedFingerprint: Schema.NullOr(Schema.String),
+  activeSubject: Schema.NullOr(Schema.String),
+  activeIssuer: Schema.NullOr(Schema.String),
+  activeFingerprint: Schema.NullOr(Schema.String),
+  activeExpiryEpochMs: Schema.NullOr(Schema.Number),
+  observedHost: Schema.NullOr(Schema.String),
+});
+export type DesktopProxyClientCertInfo = typeof DesktopProxyClientCertInfoSchema.Type;
+
+export const DesktopProxyCookieStatusSchema = Schema.Struct({
+  hasCookies: Schema.Boolean,
+  hasAuthentikProxyCookie: Schema.Boolean,
+  cookieNames: Schema.Array(Schema.String),
+});
+export type DesktopProxyCookieStatus = typeof DesktopProxyCookieStatusSchema.Type;
+
+export const DesktopProxyAuthSessionInputSchema = Schema.Struct({
+  mode: Schema.Literals(["oauth-pair", "proxy-session"]),
+  startUrl: Schema.String,
+  targetHost: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  callbackScheme: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+export type DesktopProxyAuthSessionInput = typeof DesktopProxyAuthSessionInputSchema.Type;
+
+export const DesktopProxyAuthSessionResultSchema = Schema.Struct({
+  status: Schema.Literals(["success", "cancelled"]),
+  url: Schema.NullOr(Schema.String),
+  hasCookies: Schema.Boolean,
+  hasAuthentikProxyCookie: Schema.Boolean,
+});
+export type DesktopProxyAuthSessionResult = typeof DesktopProxyAuthSessionResultSchema.Type;
+
 export interface DesktopBridge {
   isCustomFrontend?: () => boolean;
   restoreBundledFrontend?: () => Promise<void>;
@@ -1295,6 +1328,16 @@ export interface DesktopBridge {
     supportedLocales: () => Promise<readonly string[]>;
     prepare: (locale: string) => Promise<DesktopAppleSpeechResult>;
     transcribe: (input: { locale: string; pcm: Uint8Array }) => Promise<DesktopAppleSpeechResult>;
+  };
+  /** Client-certificate (mTLS) and in-app reverse-proxy WebView sign-in for gated remote servers. */
+  proxyAuth?: {
+    getClientCertInfo: () => Promise<DesktopProxyClientCertInfo>;
+    resetClientCertSelection: () => Promise<DesktopProxyClientCertInfo>;
+    getCookieStatus: (url: string) => Promise<DesktopProxyCookieStatus>;
+    clearProxyCookies: (url?: string | null) => Promise<boolean>;
+    openAuthSession: (
+      input: DesktopProxyAuthSessionInput,
+    ) => Promise<DesktopProxyAuthSessionResult>;
   };
 }
 
