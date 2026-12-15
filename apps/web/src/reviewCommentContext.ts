@@ -12,6 +12,7 @@ import {
   FILE_COMMENT_SECTION_TITLE,
   inferReviewCommentFenceLanguage,
   isFileReviewSectionId,
+  locateExcerptLines,
   resolveReviewCommentSectionTitle,
 } from "@t3tools/shared/reviewCommentFormat";
 
@@ -96,6 +97,43 @@ export function buildFileReviewComment(input: {
     text: trimmedText,
     diff: selectedLines.join("\n"),
     fenceLanguage: inferReviewCommentFenceLanguage(input.filePath),
+  };
+}
+
+export function buildExcerptReviewComment(input: {
+  readonly id: string;
+  readonly filePath: string;
+  readonly selectedText: string;
+  readonly text: string;
+  readonly contents?: string | undefined;
+  readonly fenceLanguage?: string | undefined;
+}): ReviewCommentContext {
+  const excerpt = input.selectedText.trim();
+  const trimmedText = input.text.trim();
+  const located = input.contents !== undefined ? locateExcerptLines(input.contents, excerpt) : null;
+  const startIndex = located ? located.startLine - 1 : 0;
+  const endIndex = located ? located.endLine - 1 : 0;
+  const rangeLabel = located
+    ? located.startLine === located.endLine
+      ? `L${located.startLine}`
+      : `L${located.startLine} to L${located.endLine}`
+    : "excerpt";
+  const sectionId = `file:${input.filePath}`;
+  return {
+    id: input.id,
+    sectionId,
+    sectionTitle: resolveReviewCommentSectionTitle({
+      sectionId,
+      sectionTitle: FILE_COMMENT_SECTION_TITLE,
+      text: trimmedText,
+    }),
+    filePath: input.filePath,
+    startIndex,
+    endIndex,
+    rangeLabel,
+    text: trimmedText,
+    diff: excerpt,
+    fenceLanguage: input.fenceLanguage ?? inferReviewCommentFenceLanguage(input.filePath),
   };
 }
 

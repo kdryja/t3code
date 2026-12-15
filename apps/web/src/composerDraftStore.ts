@@ -497,7 +497,9 @@ export interface ComposerContextAddOptions {
 export type ComposerContextInsertionHandler = (
   references: ReadonlyArray<ComposerContextReference>,
 ) => boolean;
+export type ComposerSendHandler = () => boolean;
 const contextInsertionHandlers = new Map<string, ComposerContextInsertionHandler>();
+const composerSendHandlers = new Map<string, ComposerSendHandler>();
 
 export interface ComposerThreadDraftState {
   prompt: string;
@@ -792,6 +794,11 @@ interface ComposerDraftStoreState {
     threadRef: ComposerThreadTarget,
     handler: ComposerContextInsertionHandler | null,
   ) => (() => void) | undefined;
+  setComposerSendHandler: (
+    threadRef: ComposerThreadTarget,
+    handler: ComposerSendHandler | null,
+  ) => (() => void) | undefined;
+  submitComposerDraft: (threadRef: ComposerThreadTarget) => boolean;
   setReviewComments: (
     threadRef: ComposerThreadTarget,
     comments: ReadonlyArray<ReviewCommentContext>,
@@ -4366,6 +4373,22 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               contextInsertionHandlers.delete(threadKey);
             }
           };
+        },
+        setComposerSendHandler: (threadRef, handler) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef);
+          if (!threadKey) return;
+          if (handler) composerSendHandlers.set(threadKey, handler);
+          else composerSendHandlers.delete(threadKey);
+          return () => {
+            if (composerSendHandlers.get(threadKey) === handler) {
+              composerSendHandlers.delete(threadKey);
+            }
+          };
+        },
+        submitComposerDraft: (threadRef) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef);
+          if (!threadKey) return false;
+          return composerSendHandlers.get(threadKey)?.() ?? false;
         },
         setReviewComments: (threadRef, comments) => {
           const threadKey = resolveComposerDraftKey(get(), threadRef);

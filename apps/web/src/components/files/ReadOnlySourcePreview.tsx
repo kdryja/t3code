@@ -25,6 +25,10 @@ export interface ReadOnlySourceQuoteSelection {
   readonly contents: string;
 }
 
+export interface ReadOnlySourceCommentSelection extends ReadOnlySourceQuoteSelection {
+  readonly placement: FileSelectionPlacement;
+}
+
 function isEditableElement(node: EventTarget) {
   return (
     isElementOfAnyWindow(node) &&
@@ -63,12 +67,13 @@ export default function ReadOnlySourcePreview(props: {
   /** Files with more lines than this render without highlighting; omitted keeps Pierre's limit. */
   readonly tokenizeMaxLength?: number;
   readonly onQuoteSelection?: (selection: ReadOnlySourceQuoteSelection) => void;
+  readonly onCommentSelection?: (selection: ReadOnlySourceCommentSelection) => void;
 }) {
   const resolvedTheme = useRenderedAppearance();
   const diffThemeName = useDiffThemeName(resolvedTheme);
   const defaultWordWrap = useClientSettings((settings) => settings.wordWrap);
   const wordWrap = props.wordWrap ?? defaultWordWrap;
-  const { text, onPostRender, onQuoteSelection } = props;
+  const { text, onPostRender, onQuoteSelection, onCommentSelection } = props;
   const wrapper = useRef<HTMLDivElement>(null);
   const [scrollContainer, setScrollContainer] = useState<HTMLElement | null>(null);
   const [selection] = useState(() => new SourceSelection());
@@ -226,16 +231,27 @@ export default function ReadOnlySourcePreview(props: {
           }}
         />
       </div>
-      {onQuoteSelection ? (
+      {onQuoteSelection || onCommentSelection ? (
         <FileSelectionToolbar
           container={scrollContainer}
           resetKey={`${props.name}:${resolvedTheme}:${sourceRevision.version}`}
           resolveSelection={resolveQuoteSelection}
           onQuote={(range) => {
-            onQuoteSelection({ ...range, contents: text });
+            onQuoteSelection?.({ ...range, contents: text });
             selection.clear();
             scrollContainer?.ownerDocument.defaultView?.getSelection()?.removeAllRanges();
           }}
+          {...(onCommentSelection
+            ? {
+                onComment: (range) => {
+                  const placement = resolveQuoteSelection()?.placement;
+                  if (!placement) return;
+                  onCommentSelection({ ...range, contents: text, placement });
+                  selection.clear();
+                  scrollContainer?.ownerDocument.defaultView?.getSelection()?.removeAllRanges();
+                },
+              }
+            : {})}
         />
       ) : null}
     </div>

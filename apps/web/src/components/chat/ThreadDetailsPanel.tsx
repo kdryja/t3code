@@ -297,6 +297,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               <ThreadDetailsArtifacts
                 environmentId={props.environmentId}
                 threadId={props.threadId}
+                composerDraftTarget={props.composerDraftTarget}
                 cwd={props.gitCwd}
                 compact={density !== "full"}
               />

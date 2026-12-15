@@ -24,6 +24,7 @@ import {
 } from "./lib/composerContextRecords";
 import {
   buildDiffReviewComment,
+  buildExcerptReviewComment,
   buildFileReviewComment,
   buildReviewCommentRenderablePatch,
   diffReviewSelectionId,
@@ -486,5 +487,54 @@ describe("review comment context parsing", () => {
     expect(payload).toContain("section: File excerpt");
     expect(payload).not.toContain("\ncomment:");
     expect(payload).toContain("ts:\n  export default defineConfig({");
+  });
+
+  it("builds markdown artifact excerpt comments with resolved line numbers or excerpt fallback", () => {
+    const markdown = [
+      "# Rollout Plan",
+      "",
+      "- Ship **Phase 1** to staging first.",
+      "- Verify telemetry before enabling prod.",
+    ].join("\n");
+
+    const located = buildExcerptReviewComment({
+      id: "artifact-1",
+      filePath: "/home/t3/brain/rollout_plan.md",
+      selectedText: "Ship Phase 1 to staging first.",
+      text: "Let's also add a rollback step here.",
+      contents: markdown,
+    });
+    expect(located).toMatchObject({
+      sectionId: "file:/home/t3/brain/rollout_plan.md",
+      sectionTitle: "File comment",
+      rangeLabel: "L3",
+      startIndex: 2,
+      endIndex: 2,
+      text: "Let's also add a rollback step here.",
+      diff: "Ship Phase 1 to staging first.",
+      fenceLanguage: "md",
+    });
+    expect(isFileQuoteReviewComment(located)).toBe(false);
+    expect(reviewCommentContextLabel(located)).toBe("rollout_plan.md L3");
+
+    const fallback = buildExcerptReviewComment({
+      id: "artifact-2",
+      filePath: "Implementation Plan.md",
+      selectedText: "Rendered table summary",
+      text: "",
+      contents: markdown,
+    });
+    expect(fallback).toMatchObject({
+      sectionId: "file:Implementation Plan.md",
+      sectionTitle: "File excerpt",
+      rangeLabel: "excerpt",
+      startIndex: 0,
+      endIndex: 0,
+      text: "",
+      diff: "Rendered table summary",
+      fenceLanguage: "md",
+    });
+    expect(isFileQuoteReviewComment(fallback)).toBe(true);
+    expect(reviewCommentContextLabel(fallback)).toBe("Implementation Plan.md excerpt");
   });
 });

@@ -13,12 +13,14 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import type { ComposerThreadTarget } from "../../composerDraftStore";
 import { cn } from "../../lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { filesystemEnvironment } from "../../state/filesystem";
 import { useEnvironmentQuery } from "../../state/query";
 import { environmentThreadDetails } from "../../state/threads";
 import ChatMarkdown from "../ChatMarkdown";
+import { MarkdownSelectionCommentToolbar } from "../files/SelectionCommentPopover";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -69,9 +71,20 @@ function artifactBadgeMessage(artifact: ThreadArtifact): string | Msg {
   return ARTIFACT_KIND_LABEL[artifact.kind];
 }
 
+function inlineArtifactFilePath(artifact: ThreadArtifact): string {
+  if (artifact.path !== null) return artifact.path;
+  const slug = artifact.title
+    .trim()
+    .replace(/[\\/:*?"<>|]+/g, "-")
+    .replace(/\s+/g, " ");
+  if (slug.length === 0) return "plan.md";
+  return slug.toLowerCase().endsWith(".md") ? slug : `${slug}.md`;
+}
+
 export function ThreadDetailsArtifacts(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly composerDraftTarget: ComposerThreadTarget;
   readonly cwd: string | null;
   readonly compact: boolean;
 }) {
@@ -85,11 +98,13 @@ export function ThreadDetailsArtifacts(props: {
 function ThreadDetailsArtifactsInner({
   environmentId,
   threadId,
+  composerDraftTarget,
   cwd,
   compact,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly composerDraftTarget: ComposerThreadTarget;
   readonly cwd: string | null;
   readonly compact: boolean;
 }) {
@@ -106,6 +121,7 @@ function ThreadDetailsArtifactsInner({
   const lastSequenceRef = useRef<number | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [previewArtifact, setPreviewArtifact] = useState<ThreadArtifact | null>(null);
+  const [planMarkdownContainer, setPlanMarkdownContainer] = useState<HTMLDivElement | null>(null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes thread artifacts when the thread stream advances
   useEffect(() => {
@@ -156,12 +172,22 @@ function ThreadDetailsArtifactsInner({
         </DialogHeader>
         <DialogPanel>
           {previewArtifact?.markdown ? (
-            <ChatMarkdown
-              text={previewArtifact.markdown}
-              cwd={cwd ?? undefined}
-              threadRef={threadRef}
-              environmentId={environmentId}
-            />
+            <div ref={setPlanMarkdownContainer}>
+              <ChatMarkdown
+                text={previewArtifact.markdown}
+                cwd={cwd ?? undefined}
+                threadRef={threadRef}
+                environmentId={environmentId}
+              />
+              <MarkdownSelectionCommentToolbar
+                container={planMarkdownContainer}
+                filePath={inlineArtifactFilePath(previewArtifact)}
+                rawContents={previewArtifact.markdown}
+                composerDraftTarget={composerDraftTarget}
+                resetKey={previewArtifact.id}
+                onAfterSend={() => setPreviewArtifact(null)}
+              />
+            </div>
           ) : null}
         </DialogPanel>
       </DialogPopup>

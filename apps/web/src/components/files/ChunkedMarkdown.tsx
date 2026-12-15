@@ -2,7 +2,10 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import { classifyMarkdownImageSource } from "@t3tools/client-runtime/markdown-images";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import type { Nodes } from "hast";
-import { useRef, type MouseEvent as ReactMouseEvent } from "react";
+import { useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+
+import type { ComposerThreadTarget } from "~/composerDraftStore";
+import { MarkdownSelectionCommentToolbar } from "./SelectionCommentPopover";
 
 import {
   githubHeadingSlug,
@@ -254,6 +257,8 @@ export function ChunkedMarkdown(props: {
   readonly cwd: string;
   readonly relativePath: string;
   readonly threadRef: ScopedThreadRef;
+  readonly composerDraftTarget?: ComposerThreadTarget | undefined;
+  readonly rawContents?: string | undefined;
   readonly workspaceMutationId: string | null;
   readonly onTaskListChange?:
     | ((input: { readonly markerOffset: number; readonly checked: boolean }) => void)
@@ -274,6 +279,11 @@ export function ChunkedMarkdown(props: {
     items.push({ kind: "footnotes", index: items.length, section: footnotesSection });
   }
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const [containerElement, setContainerElement] = useState<HTMLDivElement | null>(null);
+  const setContainerNode = (node: HTMLDivElement | null) => {
+    containerRef.current = node;
+    setContainerElement(node);
+  };
   const listRef = useRef<LegendListRef | null>(null);
   const math = useClientSettings((settings) => settings.mathRenderingEnabled);
   const positionKey = previewPositionKey(
@@ -468,7 +478,7 @@ export function ChunkedMarkdown(props: {
 
   const list = (
     <div
-      ref={containerRef}
+      ref={setContainerNode}
       // Clicking the text focuses the preview, so Select All stays inside it.
       tabIndex={-1}
       className="flex min-h-0 flex-1 flex-col outline-none"
@@ -602,6 +612,15 @@ export function ChunkedMarkdown(props: {
       }
     >
       {list}
+      {props.composerDraftTarget !== undefined ? (
+        <MarkdownSelectionCommentToolbar
+          container={containerElement}
+          filePath={props.relativePath}
+          rawContents={props.rawContents ?? joinMarkdownChunks(chunks)}
+          composerDraftTarget={props.composerDraftTarget}
+          resetKey={positionKey}
+        />
+      ) : null}
     </RenderedMarkdownFind>
   );
 }

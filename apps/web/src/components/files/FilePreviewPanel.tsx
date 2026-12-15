@@ -139,7 +139,11 @@ import {
   FileSurfaceFailure,
   FileSurfaceLoading,
 } from "./fileSurfaceChrome";
-import SourceFilePreview, { type ReadOnlySourceQuoteSelection } from "./ReadOnlySourcePreview";
+import SourceFilePreview, {
+  type ReadOnlySourceCommentSelection,
+  type ReadOnlySourceQuoteSelection,
+} from "./ReadOnlySourcePreview";
+import { FloatingSelectionCommentPopover } from "./SelectionCommentPopover";
 import {
   type FileLineSelectionRange,
   FileSelectionToolbar,
@@ -1394,6 +1398,7 @@ function RenderedMarkdownSurface({
   environmentId,
   cwd,
   relativePath,
+  composerDraftTarget,
   contents,
   threadRef,
   workspaceMutationId,
@@ -1402,7 +1407,6 @@ function RenderedMarkdownSurface({
 }: Omit<
   EditableFileSurfaceProps,
   | "resolvedTheme"
-  | "composerDraftTarget"
   | "revealLine"
   | "revealRequestId"
   | "wordWrap"
@@ -1433,6 +1437,8 @@ function RenderedMarkdownSurface({
       cwd={cwd}
       relativePath={relativePath}
       threadRef={threadRef}
+      composerDraftTarget={composerDraftTarget}
+      rawContents={contents}
       workspaceMutationId={workspaceMutationId}
       onTaskListChange={onTaskListChange}
     />
@@ -1507,6 +1513,11 @@ function FilePreviewPanelContent({
     attachment === undefined ? resolveFilePreviewPath(requestedPath, cwd) : requestedPath;
   const draft = typeof composerDraftTarget === "string";
   const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
+  const submitComposerDraft = useComposerDraftStore((store) => store.submitComposerDraft);
+  const [readOnlyCommentDraft, setReadOnlyCommentDraft] = useState<{
+    readonly filePath: string;
+    readonly selection: ReadOnlySourceCommentSelection;
+  } | null>(null);
   const quoteReadOnlySelection = (filePath: string, selection: ReadOnlySourceQuoteSelection) => {
     addReviewComment(
       composerDraftTarget,
@@ -1519,6 +1530,28 @@ function FilePreviewPanelContent({
         contents: selection.contents,
       }),
     );
+  };
+  const commitReadOnlyComment = (
+    filePath: string,
+    selection: ReadOnlySourceCommentSelection,
+    text: string,
+    send: boolean,
+  ) => {
+    addReviewComment(
+      composerDraftTarget,
+      buildFileReviewComment({
+        id: nextFileCommentId(),
+        filePath,
+        startLine: selection.startLine,
+        endLine: selection.endLine,
+        text,
+        contents: selection.contents,
+      }),
+    );
+    setReadOnlyCommentDraft(null);
+    if (send) {
+      submitComposerDraft(composerDraftTarget);
+    }
   };
   const gt = useGT();
   const sizeFormat = new Intl.NumberFormat(useFormattingLocale());
@@ -2188,6 +2221,7 @@ function FilePreviewPanelContent({
                 environmentId={environmentId}
                 cwd={cwd}
                 relativePath={relativePath}
+                composerDraftTarget={composerDraftTarget}
                 threadRef={threadRef}
                 contents={file.data.contents}
                 // A refresh re-mints embedded images too; their cached URLs keep the old bytes.
@@ -2217,6 +2251,9 @@ function FilePreviewPanelContent({
                 onPostRender={fileLineReveal("codeView")}
                 wordWrap={wordWrap}
                 onQuoteSelection={(selection) => quoteReadOnlySelection(relativePath, selection)}
+                onCommentSelection={(selection) =>
+                  setReadOnlyCommentDraft({ filePath: relativePath, selection })
+                }
               />
             ) : (
               <DiffWorkerPoolProvider>
@@ -2280,6 +2317,41 @@ function FilePreviewPanelContent({
           </FileExplorerPane>
         ) : null}
       </div>
+      {readOnlyCommentDraft !== null && readOnlyCommentDraft.filePath === relativePath ? (
+        <FloatingSelectionCommentPopover
+          placement={readOnlyCommentDraft.selection.placement}
+          filePath={readOnlyCommentDraft.filePath}
+          rangeLabel={formatFileCommentRange(
+            readOnlyCommentDraft.selection.startLine,
+            readOnlyCommentDraft.selection.endLine,
+            m,
+          )}
+          excerpt={readOnlyCommentDraft.selection.contents
+            .split(/\r\n|\r|\n/)
+            .slice(
+              readOnlyCommentDraft.selection.startLine - 1,
+              readOnlyCommentDraft.selection.endLine,
+            )
+            .join("\n")}
+          onCancel={() => setReadOnlyCommentDraft(null)}
+          onSave={(text) =>
+            commitReadOnlyComment(
+              readOnlyCommentDraft.filePath,
+              readOnlyCommentDraft.selection,
+              text,
+              false,
+            )
+          }
+          onSaveAndSend={(text) =>
+            commitReadOnlyComment(
+              readOnlyCommentDraft.filePath,
+              readOnlyCommentDraft.selection,
+              text,
+              true,
+            )
+          }
+        />
+      ) : null}
     </div>
   );
 }

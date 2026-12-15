@@ -91,6 +91,106 @@ export function isFileReviewSectionId(sectionId: string): boolean {
   return sectionId.startsWith("file:");
 }
 
+export interface LocatedExcerptLines {
+  readonly startLine: number;
+  readonly endLine: number;
+}
+
+function normalizeMarkdownPlainLine(line: string): string {
+  return line
+    .replace(/^(?:\s*>\s*)+/, "")
+    .replace(/^\s*#{1,6}\s+/, "")
+    .replace(/\s+#+\s*$/, "")
+    .replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, "")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/(^|\W)_([^_]+)_(?=\W|$)/g, "$1$2")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function countNewlines(text: string, endExclusive: number): number {
+  let count = 0;
+  for (let index = 0; index < endExclusive; index += 1) {
+    if (text.charCodeAt(index) === 10) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Resolves a rendered text selection (such as from a Markdown preview) back to a 1-based inclusive
+ * line range in `sourceText`, or `null` when it cannot be located unambiguously.
+ */
+export function locateExcerptLines(
+  sourceText: string,
+  selectedText: string,
+): LocatedExcerptLines | null {
+  const normalizedSelected = selectedText.replace(/\r\n|\r/g, "\n").trim();
+  if (normalizedSelected.length === 0 || sourceText.length === 0) return null;
+
+  const normalizedSource = sourceText.replace(/\r\n|\r/g, "\n");
+  const exactIndex = normalizedSource.indexOf(normalizedSelected);
+  if (exactIndex >= 0) {
+    const startLine = countNewlines(normalizedSource, exactIndex) + 1;
+    const endLine = startLine + countNewlines(normalizedSelected, normalizedSelected.length);
+    return { startLine, endLine };
+  }
+
+  const lines = normalizedSource.split("\n");
+  const segments: Array<{
+    readonly startOffset: number;
+    readonly endOffset: number;
+    readonly lineNumber: number;
+  }> = [];
+  const parts: string[] = [];
+  let offset = 0;
+  for (let index = 0; index < lines.length; index += 1) {
+    const plain = normalizeMarkdownPlainLine(lines[index]!);
+    if (plain.length === 0) continue;
+    if (parts.length > 0) {
+      parts.push(" ");
+      offset += 1;
+    }
+    const startOffset = offset;
+    parts.push(plain);
+    offset += plain.length;
+    segments.push({ startOffset, endOffset: offset, lineNumber: index + 1 });
+  }
+  if (segments.length === 0) return null;
+
+  const haystack = parts.join("");
+  const needle = normalizedSelected
+    .split("\n")
+    .map((line) => normalizeMarkdownPlainLine(line))
+    .filter((line) => line.length > 0)
+    .join(" ");
+  if (needle.length === 0) return null;
+
+  let matchIndex = haystack.indexOf(needle);
+  if (matchIndex < 0) {
+    matchIndex = haystack.toLowerCase().indexOf(needle.toLowerCase());
+  }
+  if (matchIndex < 0) return null;
+
+  const matchEnd = matchIndex + needle.length;
+  const first = segments.find((segment) => segment.endOffset > matchIndex);
+  let last: (typeof segments)[number] | undefined;
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    const candidate = segments[index]!;
+    if (candidate.startOffset < matchEnd) {
+      last = candidate;
+      break;
+    }
+  }
+  if (!first || !last) return null;
+  return { startLine: first.lineNumber, endLine: last.lineNumber };
+}
+
 export function isFileQuoteReviewComment(comment: {
   readonly sectionId: string;
   readonly text: string;

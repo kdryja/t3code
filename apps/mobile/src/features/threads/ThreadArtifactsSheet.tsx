@@ -56,6 +56,15 @@ function artifactSymbolName(kind: ThreadArtifact["kind"]): AppSymbolName {
   }
 }
 
+function inlineArtifactRelativePath(artifact: ThreadArtifact): string {
+  const slug = artifact.title
+    .trim()
+    .replace(/[\\/:*?"<>|]+/g, "-")
+    .replace(/\s+/g, " ");
+  if (slug.length === 0) return "plan.md";
+  return slug.toLowerCase().endsWith(".md") ? slug : `${slug}.md`;
+}
+
 function artifactDescription(
   artifact: ThreadArtifact,
   resolve: ReturnType<typeof useMessages>,
@@ -263,7 +272,7 @@ export function ThreadArtifactsSheet(props: StaticScreenProps<ArtifactsRoutePara
             cwd={cwd}
             environmentId={environmentId}
             markdown={inlinePreview.markdown}
-            relativePath="plan.md"
+            relativePath={inlineArtifactRelativePath(inlinePreview)}
             threadId={threadId}
           />
         </ScreenContent>

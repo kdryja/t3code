@@ -200,6 +200,13 @@ jobs:
             apps/web/src/components/chat/ThreadDetailsPanel.tsx
             apps/web/src/components/chat/threadDetailsItems.ts
             apps/web/src/components/chat/threadDetailsItems.test.ts
+            apps/web/src/components/files/ChunkedMarkdown.tsx
+            apps/web/src/components/files/FilePreviewPanel.tsx
+            apps/web/src/components/files/ReadOnlySourcePreview.tsx
+            apps/web/src/components/files/SelectionCommentPopover.tsx
+            apps/web/src/composerDraftStore.ts
+            apps/web/src/reviewCommentContext.ts
+            apps/web/src/reviewCommentContext.test.ts
             apps/web/src/components/settings/AddEnvironmentDialog.tsx
             apps/web/src/components/settings/CentralSkillsSection.tsx
             apps/web/src/components/settings/CommonInstructionsSection.tsx
@@ -219,6 +226,7 @@ jobs:
             apps/mobile/src/features/connection/ConnectionsNewRouteScreen.tsx
             apps/mobile/src/features/connection/ProxyAuthSettingsSection.tsx
             apps/mobile/src/features/connection/pairing.ts
+            apps/mobile/src/features/files/FileMarkdownPreview.tsx
             apps/mobile/src/features/files/FileTreeBrowser.tsx
             apps/mobile/src/features/files/ThreadFilesRouteScreen.tsx
             apps/mobile/src/features/files/thread-file-navigator-pane.tsx
@@ -260,6 +268,8 @@ jobs:
             packages/provider-opencode/src/server/v2/adapter.ts
             packages/shared/src/projectSettings.ts
             packages/shared/src/remote.ts
+            packages/shared/src/reviewCommentFormat.ts
+            packages/shared/src/reviewCommentFormat.test.ts
             packages/shared/src/serverSettings.ts
           )
 
@@ -276,6 +286,7 @@ jobs:
               packages/provider-core/src/server/commonInstructions.test.ts \
               packages/provider-core/src/server/centralSkills.test.ts \
               packages/shared/src/projectSettings.test.ts \
+              packages/shared/src/reviewCommentFormat.test.ts \
               packages/shared/src/serverSettings.test.ts \
               apps/server/src/instructions/resolveCommonInstructions.test.ts \
               apps/server/src/skills/CentralSkillMaterializer.test.ts \
@@ -284,6 +295,7 @@ jobs:
               apps/server/src/auth/OidcAuth.test.ts \
               apps/server/src/orchestration-v2/ThreadArtifacts.test.ts \
               apps/web/src/components/chat/threadDetailsItems.test.ts \
+              apps/web/src/reviewCommentContext.test.ts \
               apps/desktop/src/app/DesktopProxyAuth.test.ts \
               apps/desktop/src/window/RemoteRequestHeaders.test.ts \
               apps/mobile/app.config.test.ts \

@@ -2,6 +2,10 @@ import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { resolveMobileMarkdownMediaSource } from "../../lib/markdownMediaSource";
 import { getBrowseDirectoryPath } from "@t3tools/client-runtime/state/projects";
+import {
+  FILE_COMMENT_SECTION_TITLE,
+  locateExcerptLines,
+} from "@t3tools/shared/reviewCommentFormat";
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
@@ -17,6 +21,7 @@ import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
+import { scopedThreadKey } from "../../lib/scopedEntities";
 import { resolveNativeMarkdownTypography } from "../../lib/appearancePreferences";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import {
@@ -40,6 +45,12 @@ import {
   type MarkdownImageRenderer,
   type NativeMarkdownTextStyle,
 } from "../../native/SelectableMarkdownText";
+import {
+  nextReviewSheetId,
+  reviewCommentSelectionScope,
+  setReviewCommentTarget,
+} from "../review/reviewCommentSelection";
+import type { ReviewRenderableLineRow } from "../review/reviewModel";
 import {
   fileRoutePathSegments,
   resolveMarkdownFileLinkPath,
@@ -237,6 +248,59 @@ export function FileMarkdownPreview(props: {
     if (!openMedia(href)) void tryOpenWebLink(href, "markdown-link");
   };
 
+  const handleCiteText =
+    props.threadId !== null
+      ? (selectedText: string) => {
+          const activeThreadId = props.threadId;
+          const trimmed = selectedText.replace(/\r\n|\r/g, "\n").trim();
+          if (activeThreadId === null || trimmed.length === 0) return;
+
+          const located = locateExcerptLines(props.markdown, trimmed);
+          const excerptLines = trimmed.split("\n");
+          const lines: ReviewRenderableLineRow[] = excerptLines.map((content, index) => {
+            const lineNumber =
+              located === null
+                ? null
+                : index === excerptLines.length - 1
+                  ? located.endLine
+                  : Math.min(located.endLine, located.startLine + index);
+            return {
+              kind: "line",
+              id: `markdown-excerpt:${index}`,
+              change: "context",
+              oldLineNumber: lineNumber,
+              newLineNumber: lineNumber,
+              oldPosition: lineNumber ?? index + 1,
+              newPosition: lineNumber ?? index + 1,
+              content,
+              additionTokenIndex: null,
+              deletionTokenIndex: null,
+              comparison: null,
+            };
+          });
+
+          const sectionId = `file:${props.relativePath}`;
+          const scope = reviewCommentSelectionScope(
+            nextReviewSheetId(),
+            scopedThreadKey(props.environmentId, activeThreadId),
+            { id: sectionId, content: props.markdown },
+          );
+          if (scope === null) return;
+          setReviewCommentTarget(scope, {
+            sectionId,
+            sectionTitle: FILE_COMMENT_SECTION_TITLE,
+            filePath: props.relativePath,
+            lines,
+            startIndex: 0,
+            endIndex: lines.length - 1,
+          });
+          navigation.navigate("ThreadReviewComment", {
+            environmentId: props.environmentId,
+            threadId: activeThreadId,
+          });
+        }
+      : undefined;
+
   const refreshControl = props.onRefresh ? (
     <RefreshControl refreshing={isPullRefreshing} onRefresh={() => void handlePullToRefresh()} />
   ) : undefined;
@@ -256,6 +320,7 @@ export function FileMarkdownPreview(props: {
         )
       }
       onLinkPress={onLinkPress}
+      onCiteText={handleCiteText}
       renderImage={renderImage}
       resolveImageSource={resolveImageSource}
       onImagePress={onImagePress}
