@@ -4,12 +4,9 @@ import android.app.Activity
 import android.content.Intent
 import android.security.KeyChain
 import expo.modules.kotlin.Promise
-import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 private const val REQUEST_CODE_PROXY_AUTH = 7391
 
@@ -20,12 +17,10 @@ class T3ProxyAuthModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("T3ProxyAuth")
 
-    AsyncFunction("getClientCertInfo").Coroutine {
+    AsyncFunction("getClientCertInfo") {
       val context = appContext.reactContext ?: error("The app is not active.")
       T3ProxyAuthNetwork.install(context)
-      withContext(Dispatchers.IO) {
-        snapshotToMap(T3ProxyAuthNetwork.readClientCertSnapshot(context))
-      }
+      snapshotToMap(T3ProxyAuthNetwork.readClientCertSnapshot(context))
     }
 
     AsyncFunction("chooseClientCert") { host: String?, promise: Promise ->
@@ -54,7 +49,7 @@ class T3ProxyAuthModule : Module() {
       )
     }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("clearClientCert").Coroutine {
+    AsyncFunction("clearClientCert") {
       val context = appContext.reactContext ?: error("The app is not active.")
       T3ProxyAuthNetwork.install(context)
       T3ProxyAuthNetwork.setClientCertAlias(context, null)
@@ -69,17 +64,15 @@ class T3ProxyAuthModule : Module() {
       )
     }
 
-    AsyncFunction("getCookieStatus").Coroutine { url: String ->
+    AsyncFunction("getCookieStatus") { url: String ->
       val context = appContext.reactContext ?: error("The app is not active.")
       T3ProxyAuthNetwork.install(context)
-      withContext(Dispatchers.IO) {
-        val status = T3ProxyAuthNetwork.readCookieStatus(url)
-        mapOf(
-          "hasCookies" to status.hasCookies,
-          "hasAuthentikProxyCookie" to status.hasAuthentikProxyCookie,
-          "cookieNames" to status.cookieNames
-        )
-      }
+      val status = T3ProxyAuthNetwork.readCookieStatus(url)
+      mapOf(
+        "hasCookies" to status.hasCookies,
+        "hasAuthentikProxyCookie" to status.hasAuthentikProxyCookie,
+        "cookieNames" to status.cookieNames
+      )
     }
 
     AsyncFunction("clearProxyCookies") { promise: Promise ->
